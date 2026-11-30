@@ -73,6 +73,28 @@ def same_embed(left, right):
     return content(left) == content(right)
 
 
+async def fetch_directory_channels(guild, profiles):
+    try:
+        channels = await guild.fetch_channels()
+    except discord.InvalidData:
+        # An unsupported channel elsewhere in the guild can break the bulk fetch.
+        channel_ids = set()
+        for profile in profiles:
+            try:
+                channel_ids.add(int(profile.channel_id))
+            except (TypeError, ValueError):
+                continue
+
+        channels = []
+        for channel_id in sorted(channel_ids):
+            try:
+                channels.append(await guild.fetch_channel(channel_id))
+            except discord.NotFound:
+                continue
+
+    return {channel.id: channel for channel in channels if isinstance(channel, discord.TextChannel)}
+
+
 async def reconcile_messages(channel, bot_id, desired):
     # History provides durable recovery after restarts or partially completed syncs.
     # Never adopt or remove legacy messages, even those authored by this bot.
@@ -107,9 +129,8 @@ class RealmDirectoryCog(commands.Cog):
                 return False
             try:
                 # Fetch channels to avoid removing entries because of a stale cache.
-                channels = {c.id: c for c in await channel.guild.fetch_channels()
-                            if isinstance(c, discord.TextChannel)}
                 profiles = list(RealmProfile.select().where(RealmProfile.archived == False))
+                channels = await fetch_directory_channels(channel.guild, profiles)
                 await reconcile_messages(
                     channel, self.bot.user.id, directory_embeds(profiles, channels)
                 )

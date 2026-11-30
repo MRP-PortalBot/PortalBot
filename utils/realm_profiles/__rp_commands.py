@@ -302,11 +302,18 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
             return
 
         await interaction.response.defer(ephemeral=True, thinking=True)
-        messages = await post_monthly_checkin_message(
-            interaction.guild,
-            bot_data,
-            force=force,
-        )
+        try:
+            messages = await post_monthly_checkin_message(
+                interaction.guild,
+                bot_data,
+                force=force,
+            )
+        except discord.InvalidData:
+            await interaction.followup.send(
+                "The configured monthly check-in channel is invalid for this server.",
+                ephemeral=True,
+            )
+            return
         if messages is None:
             await interaction.followup.send(
                 "ℹ️ This month's check-in message has already been posted. "

@@ -46,10 +46,11 @@ class RealmCheckInCog(commands.Cog):
                         len(messages),
                         guild.id,
                     )
-            except (discord.Forbidden, discord.HTTPException, ValueError):
+            except (discord.HTTPException, discord.InvalidData, ValueError):
                 _log.warning(
-                    "Could not post monthly realm check-in for guild %s",
+                    "Could not post monthly realm check-in for guild %s (channel %s)",
                     guild.id,
+                    bot_data.monthly_checkin_channel,
                     exc_info=True,
                 )
 
