@@ -108,10 +108,11 @@ class GuildConfigPanel(discord.ui.View):
             "Modules": MODULES,
         }
         if section in fields:
-            self.add_item(PanelSelect(self, fields[section].items(), "Select a setting", self.select_field, row=1))
+            settings_row = 2 if section == "Branding" else 1
+            self.add_item(PanelSelect(self, fields[section].items(), "Select a setting", self.select_field, row=settings_row))
         if section == "Branding":
             choices = [("guild", "Guild defaults"), ("utility", "Utility"), *MODULES.items()]
-            self.add_item(PanelSelect(self, choices, "Branding scope", self.select_feature, row=2))
+            self.add_item(PanelSelect(self, choices, "Apply branding to", self.select_feature, row=1))
             if feature:
                 self.add_item(PanelButton("Reset feature branding", self.confirm_feature_reset, row=3))
         if field:
