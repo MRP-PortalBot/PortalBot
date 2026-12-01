@@ -1,10 +1,12 @@
 # Phase 1 development handoff
 
-Use Python 3.12 and install with `python -m pip install -r requirements.txt`. Run the offline regression suite with `python -m unittest discover -s tests`.
+Use the stable Python 3.15.2 runtime declared in .python-version and install with `python -m pip install -r requirements.txt`. Run the offline regression suite with `python -m unittest discover -s tests`.
 
 ## Development deployment
 
 The existing panel workflow maps `dev` and `main` to separate server IDs. Before pushing to `dev`, compare the panel database settings and effective grants for both services. Verify that the dev database account can access only the development schema and that the development bot application ID matches its panel service. Provisioning a database requires owner approval. No production dump is needed.
+
+Select an approved Python 3.15.2 image for the dedicated development server in the panel. Confirm the exact interpreter version in that container before installing dependencies or running the migration. The GitHub deployment workflow syncs files to the selected server and does not select its Python image. If the host cannot provide Python 3.15.2, use Python 3.14.10 as the fallback candidate and verify it before deploying.
 
 Set the following in the development panel:
 
