@@ -11,8 +11,6 @@ from utils.helpers.__logging_module import get_log
 from utils.core_features.__common import calculate_level
 
 _log = get_log(__name__)
-wrapper = ApiWrapper(os.getenv("tatsu_api_key"))
-_log.info(f"Tatsu API key loaded: {bool(wrapper.key)}")
 
 
 async def create_and_order_roles(guild: discord.Guild):
@@ -135,8 +133,11 @@ async def create_and_order_roles(guild: discord.Guild):
 
 
 async def get_tatsu_score(user_id: int, server_id: int):
+    key = os.getenv("tatsu_api_key")
+    if not key:
+        return None
     try:
-        result = await wrapper.get_member_ranking(server_id, user_id)
+        result = await ApiWrapper(key).get_member_ranking(server_id, user_id)
         return result
     except Exception as e:
         _log.warning(

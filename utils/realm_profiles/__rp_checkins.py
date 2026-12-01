@@ -6,7 +6,7 @@ from peewee import IntegrityError
 
 from utils.database import __database as database
 from utils.helpers.__logging_module import get_log
-from utils.realm_profiles.__rp_logic import has_realm_operator_role
+from utils.realm_profiles.__rp_logic import guild_realm_profiles, has_realm_operator_role
 
 _log = get_log(__name__)
 
@@ -57,14 +57,6 @@ def realm_profile_is_checked_in(
     )
 
 
-def reset_realm_checkin_flags() -> int:
-    return (
-        database.RealmProfile.update(checkin=False, last_checkin_at=None)
-        .where(database.RealmProfile.checkin == True)
-        .execute()
-    )
-
-
 def get_realm_checkin(
     realm_profile: database.RealmProfile,
     guild_id: int | str,
@@ -82,13 +74,18 @@ def get_realm_checkin(
 
 def record_realm_checkin(
     realm_profile: database.RealmProfile,
-    guild_id: int | str,
-    user: discord.abc.User,
+    guild: discord.Guild,
+    user: discord.Member,
     *,
     method: str,
     message_id: int | str | None = None,
     checkin_month: str | None = None,
 ) -> tuple[database.RealmCheckIn, bool]:
+    if (user.guild.id != guild.id or not guild_realm_profiles(guild).where(
+        database.RealmProfile.entry_id == realm_profile.entry_id
+    ).exists() or not user_can_checkin_realm(user, realm_profile)):
+        raise PermissionError("Realm check-in is outside the member's authority.")
+    guild_id = guild.id
     checkin_month = checkin_month or current_checkin_month()
     now = _now_checkin_timezone()
     defaults = {
@@ -99,47 +96,48 @@ def record_realm_checkin(
         "checked_in_at": now,
     }
 
-    try:
-        checkin, created = database.RealmCheckIn.get_or_create(
-            realm=realm_profile,
-            guild_id=str(guild_id),
-            checkin_month=checkin_month,
-            defaults=defaults,
+    with database.db.atomic():
+        try:
+            checkin, created = database.RealmCheckIn.get_or_create(
+                realm=realm_profile,
+                guild_id=str(guild_id),
+                checkin_month=checkin_month,
+                defaults=defaults,
+            )
+        except IntegrityError:
+            checkin = get_realm_checkin(realm_profile, guild_id, checkin_month)
+            created = False
+
+        if not created and checkin:
+            for field_name, value in defaults.items():
+                setattr(checkin, field_name, value)
+            checkin.save()
+
+        realm_profile.checkin = True
+        realm_profile.last_checkin_at = now
+        realm_profile.save(
+            only=[database.RealmProfile.checkin, database.RealmProfile.last_checkin_at]
         )
-    except IntegrityError:
-        checkin = get_realm_checkin(realm_profile, guild_id, checkin_month)
-        created = False
-
-    if not created and checkin:
-        for field_name, value in defaults.items():
-            setattr(checkin, field_name, value)
-        checkin.save()
-
-    realm_profile.checkin = True
-    realm_profile.last_checkin_at = now
-    realm_profile.save(
-        only=[database.RealmProfile.checkin, database.RealmProfile.last_checkin_at]
-    )
     return checkin, created
 
 
 def get_checkin_status(
-    guild_id: int | str,
+    guild: discord.Guild,
     *,
     include_archived: bool = False,
     checkin_month: str | None = None,
     realm_profiles: list[database.RealmProfile] | None = None,
 ) -> tuple[list[str], list[str]]:
     checkin_month = checkin_month or current_checkin_month()
-    if realm_profiles is None:
-        query = database.RealmProfile.select().order_by(database.RealmProfile.realm_name)
-        if not include_archived:
-            query = query.where(database.RealmProfile.archived == False)
-        realm_profiles = list(query)
+    query = guild_realm_profiles(guild).order_by(database.RealmProfile.realm_name)
+    if not include_archived:
+        query = query.where(database.RealmProfile.archived == False)
+    if realm_profiles is not None:
+        query = query.where(database.RealmProfile.entry_id.in_([p.entry_id for p in realm_profiles]))
 
     checked_in: list[str] = []
     missing: list[str] = []
-    for realm_profile in realm_profiles:
+    for realm_profile in query:
         if realm_profile_is_checked_in(realm_profile, checkin_month):
             checked_in.append(
                 f"{realm_profile.emoji} {realm_profile.realm_name} — "
@@ -152,22 +150,10 @@ def get_checkin_status(
 
 def find_realm_by_emoji(
     emoji: discord.PartialEmoji | str,
-    realm_profiles: list[database.RealmProfile] | None = None,
+    realm_profiles: list[database.RealmProfile],
 ) -> database.RealmProfile | None:
     emoji_text = str(emoji)
-    if realm_profiles is None:
-        matches = list(
-            database.RealmProfile.select().where(
-                (database.RealmProfile.emoji == emoji_text)
-                & (database.RealmProfile.archived == False)
-            )
-        )
-    else:
-        matches = [
-            realm_profile
-            for realm_profile in realm_profiles
-            if str(realm_profile.emoji) == emoji_text
-        ]
+    matches = [profile for profile in realm_profiles if str(profile.emoji) == emoji_text]
 
     if len(matches) == 1:
         return matches[0]
@@ -181,29 +167,16 @@ def find_realm_by_emoji(
     return None
 
 
-def find_realms_by_emojis(
-    emojis: list[discord.PartialEmoji | str],
-) -> list[database.RealmProfile]:
-    realm_profiles: list[database.RealmProfile] = []
-    seen_realm_ids: set[int] = set()
-    for emoji in emojis:
-        realm_profile = find_realm_by_emoji(emoji)
-        if realm_profile and realm_profile.entry_id not in seen_realm_ids:
-            realm_profiles.append(realm_profile)
-            seen_realm_ids.add(realm_profile.entry_id)
-    return sorted(realm_profiles, key=lambda realm_profile: realm_profile.realm_name)
-
-
-def get_active_realm_profiles() -> list[database.RealmProfile]:
+def get_active_realm_profiles(guild) -> list[database.RealmProfile]:
     return list(
-        database.RealmProfile.select()
+        guild_realm_profiles(guild)
         .where(database.RealmProfile.archived == False)
         .order_by(database.RealmProfile.realm_name)
     )
 
 
-def get_realm_profiles_from_embed(embed: discord.Embed) -> list[database.RealmProfile]:
-    active_realms = get_active_realm_profiles()
+def get_realm_profiles_from_embed(embed: discord.Embed, guild) -> list[database.RealmProfile]:
+    active_realms = get_active_realm_profiles(guild)
     matched_realms: list[database.RealmProfile] = []
     seen_realm_ids: set[int] = set()
 
@@ -232,7 +205,7 @@ def chunk_realm_profiles(
 
 
 async def build_monthly_checkin_embed(
-    guild_id: int | str,
+    guild: discord.Guild,
     checkin_month: str | None = None,
     *,
     realm_profiles: list[database.RealmProfile] | None = None,
@@ -241,7 +214,7 @@ async def build_monthly_checkin_embed(
 ) -> discord.Embed:
     checkin_month = checkin_month or current_checkin_month()
     checked_in, missing = get_checkin_status(
-        guild_id,
+        guild,
         checkin_month=checkin_month,
         realm_profiles=realm_profiles,
     )
@@ -296,6 +269,8 @@ async def post_monthly_checkin_message(
     *,
     force: bool = False,
 ) -> list[discord.Message] | None:
+    if str(bot_data.server_id) != str(guild.id):
+        return None
     checkin_month = current_checkin_month()
     new_month_post = bot_data.last_realm_checkin_posted_month != checkin_month
     if not force and not new_month_post:
@@ -311,18 +286,16 @@ async def post_monthly_checkin_message(
     if not isinstance(channel, discord.TextChannel):
         return None
 
-    if new_month_post:
-        reset_realm_checkin_flags()
-
-    realm_profiles = get_active_realm_profiles()
+    realm_profiles = get_active_realm_profiles(guild)
     profile_batches = chunk_realm_profiles(realm_profiles) or [[]]
     posted_messages: list[discord.Message] = []
-    role_ping = f"<@&{REALM_OP_ROLE_ID}>"
-    allowed_mentions = discord.AllowedMentions(roles=True)
+    role = guild.get_role(REALM_OP_ROLE_ID)
+    role_ping = role.mention if role else None
+    allowed_mentions = discord.AllowedMentions(roles=[role] if role else False)
 
     for index, profile_batch in enumerate(profile_batches, start=1):
         embed = await build_monthly_checkin_embed(
-            guild.id,
+            guild,
             checkin_month,
             realm_profiles=profile_batch,
             post_number=index,

@@ -95,11 +95,11 @@ class RealmCheckInCog(commands.Cog):
         return display_checkin_month() in title
 
     def _get_message_realms(self, message: discord.Message):
-        active_realms = get_active_realm_profiles()
+        active_realms = get_active_realm_profiles(message.guild)
         if len(active_realms) <= MAX_REALMS_PER_CHECKIN_POST:
             return active_realms
         if message.embeds:
-            return get_realm_profiles_from_embed(message.embeds[0])
+            return get_realm_profiles_from_embed(message.embeds[0], message.guild)
         return []
 
     @commands.Cog.listener()
@@ -131,7 +131,7 @@ class RealmCheckInCog(commands.Cog):
 
         try:
             message = await channel.fetch_message(payload.message_id)
-            if not self._is_current_month_checkin_message(message):
+            if message.author.id != self.bot.user.id or not self._is_current_month_checkin_message(message):
                 return
 
             message_realms = self._get_message_realms(message)
@@ -157,7 +157,7 @@ class RealmCheckInCog(commands.Cog):
 
             record_realm_checkin(
                 realm_profile,
-                guild.id,
+                guild,
                 member,
                 method="reaction",
                 message_id=message.id,
@@ -167,8 +167,8 @@ class RealmCheckInCog(commands.Cog):
             async with lock:
                 await message.edit(
                     embed=await build_monthly_checkin_embed(
-                        guild.id,
-                        realm_profiles=message_realms or None,
+                        guild,
+                        realm_profiles=message_realms,
                     )
                 )
         except (discord.Forbidden, discord.NotFound, discord.HTTPException):

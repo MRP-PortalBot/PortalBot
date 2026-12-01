@@ -5,9 +5,7 @@ import discord
 from discord.ext import commands
 
 from utils.helpers.__logging_module import get_log
-from utils.database import __database as database
 from utils.core_features.__constants import ConsoleColors
-from utils.daily_questions.__dq_views import QuestionSuggestionManager
 from utils.admin.bot_management.__bm_logic import initialize_db
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
 
@@ -33,9 +31,6 @@ class BotManagementBootstrap(commands.Cog):
         # connection_context() can make Peewee pop an already-cleared context.
         initialize_db(self.bot)
 
-        # Initialize persistent views once per guild.
-        await self._init_persistent_views()
-
         # Git version banner (best-effort).
         git_version = await self._git_version()
         self._print_banner(now, git_version)
@@ -44,26 +39,6 @@ class BotManagementBootstrap(commands.Cog):
         await self._notify_github_log()
 
         _log.info("Bootstrap complete.")
-
-    async def _init_persistent_views(self):
-        with database.db.connection_context():
-            for guild in self.bot.guilds:
-                row = database.BotData.get_or_none(
-                    database.BotData.server_id == str(guild.id)
-                )
-                if not row:
-                    _log.warning(
-                        f"BotData missing during persistent view init for {guild.id}"
-                    )
-                    continue
-
-                if not row.persistent_views:
-                    self.bot.add_view(QuestionSuggestionManager())
-                    row.persistent_views = True
-                    row.save()
-                    _log.info(
-                        f"Persistent views initialized for {guild.name} ({guild.id})"
-                    )
 
     async def _git_version(self) -> str:
         try:

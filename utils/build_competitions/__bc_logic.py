@@ -1,4 +1,6 @@
 from __future__ import annotations
+from peewee import IntegrityError
+from utils.core_features.__guild import guild_member
 import datetime
 from typing import List, Tuple, Optional
 
@@ -112,7 +114,12 @@ async def create_forum_submission(
 # ---------------- voting ----------------
 
 async def record_vote(inter: discord.Interaction, season_id: int, entry_id: int) -> str:
-    season = database.BuildSeason.get_or_none(database.BuildSeason.id == season_id)
+    if not guild_member(inter.guild, inter.user):
+        return "Voting is only available to members of this server."
+    season = database.BuildSeason.get_or_none(
+        (database.BuildSeason.id == season_id)
+        & (database.BuildSeason.guild_id == str(inter.guild.id))
+    )
     if not season or season.status != "voting":
         return "Voting is not open."
     entry = database.BuildEntry.get_or_none(
@@ -124,7 +131,7 @@ async def record_vote(inter: discord.Interaction, season_id: int, entry_id: int)
         return "You cannot vote for your own entry."
     try:
         database.BuildVote.create(season=season, entry=entry, voter_id=str(inter.user.id))
-    except Exception:
+    except IntegrityError:
         return "You already cast a vote this season."
     return "Your vote has been recorded."
 

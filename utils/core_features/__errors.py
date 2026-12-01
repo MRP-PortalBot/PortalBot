@@ -5,10 +5,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils.helpers.__logging_module import get_log
-from utils.core_features.__constants import EmbedColors, BotAssets
 from utils.helpers.__embeds import permission_error_embed, argument_error_embed, cooldown_embed
-from utils.helpers.__gist import create_gist_from_traceback
-from utils.admin.admin_core.__admin_logic import get_permitlist
 
 _log = get_log(__name__)
 
@@ -43,21 +40,7 @@ async def on_command_error_(bot, ctx: commands.Context, error: Exception):
     if isinstance(error, commands.CommandOnCooldown):
         return await ctx.send(embed=cooldown_embed(error.retry_after))
 
-    gist_url = await create_gist_from_traceback(exception_msg)
-    permitlist = get_permitlist()
-
-    embed = discord.Embed(
-        title=("Traceback Detected" if ctx.author.id in permitlist else "An Error Occurred"),
-        description=("Traceback details have been attached." if ctx.author.id in permitlist else "An unexpected error occurred. The developers have been notified."),
-        color=EmbedColors.red,
-    )
-    if ctx.author.id in permitlist and gist_url:
-        embed.add_field(name="Gist URL", value=gist_url)
-    embed.set_footer(text=f"Error: {str(error)}")
-    embed.set_thumbnail(url=BotAssets.error_png)
-    await ctx.send(embed=embed)
-
-    raise error
+    await ctx.send("An unexpected error occurred.", allowed_mentions=discord.AllowedMentions.none())
 
 
 async def on_app_command_error_(bot, interaction: discord.Interaction, error: app_commands.AppCommandError):
@@ -77,38 +60,15 @@ async def on_app_command_error_(bot, interaction: discord.Interaction, error: ap
         await _send_response(interaction, "That command does not exist.", ephemeral=True)
         return
 
-    gist_url = await create_gist_from_traceback(exception_msg)
-    await _notify_error(interaction, error, gist_url)
-    raise error
+    await _send_response(interaction, "An unexpected error occurred.", ephemeral=True)
 
 
 async def _send_response(interaction: discord.Interaction, content: Union[discord.Embed, str], ephemeral=False):
     try:
+        payload = {"embed": content} if isinstance(content, discord.Embed) else {"content": content}
         if interaction.response.is_done():
-            await interaction.followup.send(content=content, ephemeral=ephemeral)
+            await interaction.followup.send(**payload, ephemeral=ephemeral)
         else:
-            await interaction.response.send_message(content=content, ephemeral=ephemeral)
+            await interaction.response.send_message(**payload, ephemeral=ephemeral)
     except Exception as e:
         _log.error(f"Error sending response: {e}")
-
-
-async def _notify_error(interaction: discord.Interaction, error: Exception, gist_url: str):
-    permitlist = get_permitlist()
-    if interaction.user.id not in permitlist:
-        embed = discord.Embed(
-            title="Error Detected!",
-            description="An unexpected error occurred. The developers have been notified.",
-            color=discord.Color.brand_red(),
-        )
-        embed.add_field(name="Error Message", value="Please double check your command. The developers are investigating.")
-    else:
-        embed = discord.Embed(
-            title="Traceback Detected!",
-            description="An error occurred in PortalBot. Traceback details have been attached below.",
-            color=EmbedColors.red,
-        )
-        if gist_url:
-            embed.add_field(name="GIST URL", value=gist_url)
-
-    embed.set_footer(text=f"Error: {str(error)}")
-    await _send_response(interaction, embed)

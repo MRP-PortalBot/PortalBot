@@ -8,6 +8,7 @@ from discord.ext import commands
 
 from utils.database import __database as database
 from utils.helpers.__checks import has_admin_level
+from utils.core_features.__guild import platform_administrator
 from utils.helpers.__pagination import paginate_embed
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
 from utils.helpers.__logging_module import get_log
@@ -33,14 +34,27 @@ class DailyQuestionCommands(commands.GroupCog, name="daily-question"):
 
     @app_commands.command(name="manage", description="Manage daily questions.")
     @has_admin_level(2)
+    @app_commands.guild_only()
     async def manage(self, interaction: discord.Interaction):
         await interaction.response.send_message(
             "🔧 Manage Daily Questions:",
-            view=DailyQuestionActionView(self.get_callback),
+            view=DailyQuestionActionView(lambda action: self.authorized_callback(action, interaction.guild_id, interaction.user.id)),
             ephemeral=True,
         )
 
     # ---------- Callbacks ---------- #
+    def authorized_callback(self, action: str, guild_id: int, actor_id: int):
+        callback = self.get_callback(action)
+
+        async def run(interaction, *args):
+            if (interaction.guild_id != guild_id or interaction.user.id != actor_id
+                    or not platform_administrator(actor_id, tier=2)):
+                await interaction.response.send_message("Permission denied.", ephemeral=True)
+                return
+            await callback(interaction, *args)
+
+        return run
+
     def get_callback(self, action: str):
         match action:
             case "post":
@@ -124,9 +138,7 @@ class DailyQuestionCommands(commands.GroupCog, name="daily-question"):
 
             # Resolve the send channel
             channel_id = int(bot_data.daily_question_channel)
-            channel = interaction.client.get_channel(
-                channel_id
-            ) or interaction.guild.get_channel(channel_id)
+            channel = interaction.guild.get_channel(channel_id)
             if not channel:
                 await interaction.response.send_message(
                     "Daily question channel not found.", ephemeral=True

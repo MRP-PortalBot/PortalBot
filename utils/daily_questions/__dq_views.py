@@ -1,3 +1,4 @@
+from utils.core_features.__guild import guild_config, guild_member, module_enabled, platform_administrator
 # utils/MRP_Cogs/daily_questions/dq_views.py
 
 import discord
@@ -155,6 +156,12 @@ class QuestionVoteView(discord.ui.View):
             self.suggest_button.callback = self.handle_suggest_question
             self.add_item(self.suggest_button)
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if guild_member(interaction.guild, interaction.user) and module_enabled(interaction.guild_id, "daily_questions"):
+            return True
+        await interaction.response.send_message("Daily questions are unavailable here.", ephemeral=True)
+        return False
+
     async def handle_upvote(self, interaction: discord.Interaction):
         await self._handle_vote(interaction, "up")
 
@@ -271,6 +278,16 @@ class QuestionSuggestionManager(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        config = guild_config(interaction.guild_id)
+        if (config and guild_member(interaction.guild, interaction.user)
+                and str(interaction.channel_id) == str(config.question_suggest_channel)
+                and interaction.message.author.id == interaction.client.user.id
+                and platform_administrator(interaction.user.id)):
+            return True
+        await interaction.response.send_message("Suggestion moderation is unavailable here.", ephemeral=True)
+        return False
+
     @discord.ui.button(
         label="Add Question",
         style=discord.ButtonStyle.green,
@@ -346,7 +363,16 @@ class SuggestModalNEW(discord.ui.Modal, title="Suggest a Question"):
 
     async def on_submit(self, interaction: discord.Interaction):
         try:
-            await interaction.response.defer()
+            await interaction.response.defer(ephemeral=True)
+            if not guild_member(interaction.guild, interaction.user):
+                await interaction.followup.send("Suggestions require a server.", ephemeral=True)
+                return
+            config = guild_config(interaction.guild_id)
+            channel_id = str(config.question_suggest_channel or "") if config else ""
+            log_channel = interaction.guild.get_channel(int(channel_id)) if channel_id.isdecimal() else None
+            if not config or not config.daily_question_enabled or not isinstance(log_channel, discord.TextChannel):
+                await interaction.followup.send("Suggestions are unavailable in this server.", ephemeral=True)
+                return
             embed = discord.Embed(
                 title="Question Suggestion",
                 description=f"Requested by {interaction.user.mention}",
@@ -354,7 +380,6 @@ class SuggestModalNEW(discord.ui.Modal, title="Suggest a Question"):
             )
             embed.add_field(name="Question", value=self.short_description.value)
 
-            log_channel = await self.bot.fetch_channel(777987716008509490)
             msg = await log_channel.send(embed=embed, view=QuestionSuggestionManager())
 
             database.QuestionSuggestionQueue.create(

@@ -7,7 +7,7 @@ from discord import app_commands, Embed, Color, File
 import asyncio
 from utils.database import __database as database
 from utils.admin.admin_core.__admin_commands import has_admin_level
-from utils.admin.bot_management.__bm_logic import config
+from utils.admin.bot_management.__bm_logic import load_config
 from utils.helpers.__logging_module import get_log
 from utils.core_features.__common import calculate_level
 from .__ls_logic import (
@@ -71,7 +71,7 @@ class LevelSystemCommands(commands.GroupCog, name="levels"):
         """Fetch and update Tatsu XP only for users with outdated scores."""
         await interaction.response.defer(ephemeral=True)
 
-        MRPguild_id = config.get("MRP")
+        MRPguild_id = load_config()[0].get("MRP")
         if interaction.guild.id != MRPguild_id:
             await interaction.followup.send(
                 "This command is restricted to the MRP guild.", ephemeral=True

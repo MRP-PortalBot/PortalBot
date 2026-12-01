@@ -1,3 +1,4 @@
+from utils.core_features.__guild import platform_administrator
 import discord
 from discord.ext import commands
 from discord import app_commands, ui
@@ -153,6 +154,9 @@ class AdminCommands(commands.GroupCog, name="admin"):
                 view = ui.View(timeout=30)
 
                 async def confirm(interaction: discord.Interaction):
+                    if interaction.user.id != ctx.author.id or not platform_administrator(interaction.user.id):
+                        await interaction.response.send_message("Permission denied.", ephemeral=True)
+                        return
                     await interaction.response.edit_message(
                         embed=discord.Embed(
                             color=discord.Color.gold(),
@@ -181,11 +185,14 @@ class AdminCommands(commands.GroupCog, name="admin"):
                             embed=discord.Embed(
                                 color=EmbedColors.red,
                                 title="Sync Error",
-                                description=f"❌ {e}",
+                                description="Command synchronization failed.",
                             )
                         )
 
                 async def cancel(interaction: discord.Interaction):
+                    if interaction.user.id != ctx.author.id:
+                        await interaction.response.send_message("Permission denied.", ephemeral=True)
+                        return
                     await interaction.response.edit_message(
                         embed=discord.Embed(
                             color=EmbedColors.red,
@@ -229,7 +236,7 @@ class AdminCommands(commands.GroupCog, name="admin"):
                 embed=discord.Embed(
                     color=EmbedColors.red,
                     title="Sync Error",
-                    description=f"❌ {e}",
+                    description="Command synchronization failed.",
                 )
             )
 

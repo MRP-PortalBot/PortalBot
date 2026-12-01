@@ -85,8 +85,8 @@ class StartSeasonModal(ui.Modal, title="Start Build Season"):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
         guild = interaction.guild
-        if guild is None:
-            return await interaction.followup.send("❌ Use this in a server.", ephemeral=True)
+        if guild is None or not interaction.user.guild_permissions.manage_guild:
+            return await interaction.followup.send("Manage Server permission is required.", ephemeral=True)
 
         # Parse dates
         try:
@@ -96,8 +96,8 @@ class StartSeasonModal(ui.Modal, title="Start Build Season"):
                 return await interaction.followup.send("❌ End date must be after start date.", ephemeral=True)
             vs = se
             ve = se + datetime.timedelta(days=3)
-        except Exception as e:
-            return await interaction.followup.send(f"❌ Could not parse dates: {e}", ephemeral=True)
+        except ValueError:
+            return await interaction.followup.send("Could not parse the dates.", ephemeral=True)
 
         theme = str(self.theme.value).strip()
         desc = (str(self.description.value).strip() or None)
@@ -281,7 +281,7 @@ class BuildCommands(commands.Cog):
                 world_link=world_link,
             )
         except Exception as e:
-            return await interaction.followup.send(f"Submission failed: {e}", ephemeral=True)
+            return await interaction.followup.send("Submission failed.", ephemeral=True)
 
         await interaction.followup.send(
             f"✅ Submitted. Your anonymous entry is live: "

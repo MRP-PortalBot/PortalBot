@@ -53,6 +53,10 @@ class PaginatorView(ui.View):
             await self.update_embed(interaction)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        check = getattr(self, "permission_check", None)
+        if check and not check(interaction):
+            await interaction.response.send_message("Permission denied.", ephemeral=True)
+            return False
         """Ensure only the original user can interact with the menu."""
         if interaction.user != self.interaction.user:
             await interaction.response.send_message(
@@ -74,6 +78,9 @@ async def paginate_embed(
     total_pages: int,
     page: int = 1,
     timeout: int = 60,
+    *,
+    ephemeral: bool = False,
+    check=None,
 ):
     """
     Create a paginated embed using buttons.
@@ -91,4 +98,5 @@ async def paginate_embed(
     view = PaginatorView(
         interaction, embed, population_func, total_pages, page, timeout
     )
-    await interaction.response.send_message(embed=embed, view=view)
+    view.permission_check = check
+    await interaction.response.send_message(embed=embed, view=view, ephemeral=ephemeral)

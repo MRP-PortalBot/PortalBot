@@ -5,6 +5,8 @@ from discord.ui import View, Button, Modal, TextInput
 from utils.helpers.__logging_module import get_log
 from utils.database import __database as database
 from utils.core_features.__common import get_profile_record
+from utils.core_features.__guild import legacy_realm_guild
+from utils.realm_profiles.__rp_logic import guild_realm_profiles
 
 _log = get_log(__name__)
 
@@ -77,6 +79,9 @@ class RealmInfoModal(Modal, title="Realm Information"):
         self.add_item(self.admin)
 
     async def on_submit(self, interaction: discord.Interaction):
+        if not legacy_realm_guild(interaction.guild_id):
+            await interaction.response.send_message("Realm information is unavailable in this server.", ephemeral=True)
+            return
         try:
             profile = database.PortalbotProfile.get_or_none(
                 database.PortalbotProfile.DiscordLongID == str(interaction.user.id)
@@ -138,14 +143,14 @@ class EditRealmButton(discord.ui.Button):
 
 
 class RealmSelection(discord.ui.Select):
-    def __init__(self, bot, user_id: int, field: str, label: str, placeholder: str):
+    def __init__(self, bot, user_id: int, guild, field: str, label: str, placeholder: str):
         self.bot = bot
         self.user_id = user_id
         self.field = field  # Either 'RealmsJoined' or 'RealmsAdmin'
 
         # Fetch active realms
         active_realms = (
-            database.RealmProfile.select()
+            guild_realm_profiles(guild)
             .where(database.RealmProfile.archived == False)
             .order_by(database.RealmProfile.realm_name)
         )
@@ -179,6 +184,9 @@ class RealmSelection(discord.ui.Select):
         )
 
     async def callback(self, interaction: discord.Interaction):
+        if not legacy_realm_guild(interaction.guild_id) or interaction.user.id != self.user_id:
+            await interaction.response.send_message("This profile belongs to another member.", ephemeral=True)
+            return
         try:
             profile = get_profile_record(self.bot, str(self.user_id))
             if not profile:
@@ -206,7 +214,7 @@ class RealmSelection(discord.ui.Select):
 
 
 class RealmSelectionView(discord.ui.View):
-    def __init__(self, bot, user_id: int):
+    def __init__(self, bot, user_id: int, guild):
         super().__init__(timeout=None)
 
         # Label above OP Realms dropdown
@@ -222,6 +230,7 @@ class RealmSelectionView(discord.ui.View):
         op_dropdown = RealmSelection(
             bot,
             user_id,
+            guild,
             field="RealmsAdmin",
             label="OP Realms",
             placeholder="Select realms you are an OP in...",
@@ -242,6 +251,7 @@ class RealmSelectionView(discord.ui.View):
         member_dropdown = RealmSelection(
             bot,
             user_id,
+            guild,
             field="RealmsJoined",
             label="Member Realms",
             placeholder="Select realms you are a member of...",
@@ -264,6 +274,9 @@ class RealmDropdown(discord.ui.Select):
         self.realm_type = realm_type
 
     async def callback(self, interaction: discord.Interaction):
+        if not legacy_realm_guild(interaction.guild_id):
+            await interaction.response.send_message("Realm information is unavailable in this server.", ephemeral=True)
+            return
         profile = database.PortalbotProfile.get(
             database.PortalbotProfile.DiscordLongID == str(interaction.user.id)
         )
@@ -282,6 +295,9 @@ class RealmDropdown(discord.ui.Select):
 
 
 async def open_realm_selection_panel(bot, interaction):
+    if not legacy_realm_guild(interaction.guild_id):
+        await interaction.response.send_message("Realm information is unavailable in this server.", ephemeral=True)
+        return
     await interaction.response.send_message(
         embed=discord.Embed(
             title="Select Your Realms",
@@ -291,6 +307,6 @@ async def open_realm_selection_panel(bot, interaction):
             ),
             color=discord.Color.blurple(),
         ),
-        view=RealmSelectionView(bot, interaction.user.id),
+        view=RealmSelectionView(bot, interaction.user.id, interaction.guild),
         ephemeral=True,
     )

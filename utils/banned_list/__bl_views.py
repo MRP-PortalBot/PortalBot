@@ -1,3 +1,4 @@
+from utils.core_features.__guild import legacy_moderator
 # utils/banned_list/__bl_views.py
 
 import datetime
@@ -20,9 +21,11 @@ class BanishBlacklistForm(ui.Modal, title="Blacklist Form"):
         gamertag: str,
         originating_realm: str,
         type_of_ban: str,
+        actor_id: int,
     ):
-        super().__init__(timeout=None)
+        super().__init__(timeout=300)
         self.bot = bot
+        self.actor_id = actor_id
         self.user = user
         self.gamertag = gamertag
         self.originating_realm = originating_realm
@@ -62,46 +65,51 @@ class BanishBlacklistForm(ui.Modal, title="Blacklist Form"):
     )
 
 
-async def on_submit(self, interaction: discord.Interaction):
-    try:
-        await interaction.response.defer()
-        bot_data = get_bot_data_for_server(interaction.guild.id)
-        log_channel = self.bot.get_channel(bot_data.bannedlist_channel)
+    async def on_submit(self, interaction: discord.Interaction):
+        if interaction.user.id != self.actor_id or not legacy_moderator(interaction):
+            await interaction.response.send_message("Permission denied.", ephemeral=True)
+            return
+        try:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            bot_data = get_bot_data_for_server(interaction.guild.id)
+            log_channel = interaction.guild.get_channel(int(bot_data.bannedlist_response_channel)) if bot_data else None
 
-        # Save to database
-        entry = database.MRP_Blacklist_Data.create(
-            BanReporter=interaction.user.display_name,
-            DiscUsername=self.discord_username.value,
-            DiscID=self.user.id,
-            Gamertag=self.gamertag,
-            BannedFrom=self.originating_realm,
-            KnownAlts=self.known_alts.value,
-            ReasonforBan=self.reason.value,
-            DateofIncident=self.date_of_ban.value,
-            TypeofBan=self.type_of_ban,
-            DatetheBanEnds=self.ban_end_date.value,
-        )
-        entry.save()
+            if not isinstance(log_channel, discord.TextChannel):
+                await interaction.followup.send("Moderation log channel is unavailable.", ephemeral=True)
+                return
+            # Save to database
+            entry = database.MRP_Blacklist_Data.create(
+                BanReporter=interaction.user.display_name,
+                DiscUsername=self.discord_username.value,
+                DiscID=self.user.id,
+                Gamertag=self.gamertag,
+                BannedFrom=self.originating_realm,
+                KnownAlts=self.known_alts.value,
+                ReasonforBan=self.reason.value,
+                DateofIncident=self.date_of_ban.value,
+                TypeofBan=self.type_of_ban,
+                DatetheBanEnds=self.ban_end_date.value,
+            )
 
-        # Build and send embed
-        user_data = entry_to_user_data_dict(entry)
-        embed = create_ban_embed(
-            entry.entryid,
-            interaction,
-            user_data,
-            get_bot_data_for_server(interaction.guild.id).asdict(),
-        )
+            # Build and send embed
+            user_data = entry_to_user_data_dict(entry)
+            embed = create_ban_embed(
+                entry.entryid,
+                interaction,
+                user_data,
+                {},
+            )
 
-        await send_to_log_channel(interaction, log_channel, embed)
+            await send_to_log_channel(interaction, log_channel, embed)
 
-    except Exception as e:
-        _log.error(f"Error in blacklist submission: {e}", exc_info=True)
-        await interaction.followup.send(
-            "❌ Error occurred during submission.", ephemeral=True
-        )
+        except Exception as e:
+            _log.error(f"Error in blacklist submission: {e}", exc_info=True)
+            await interaction.followup.send(
+                "❌ Error occurred during submission.", ephemeral=True
+            )
 
 
 def return_banishblacklistform_modal(
-    bot, user: discord.User, gamertag: str, originating_realm: str, type_of_ban: str
+    bot, user: discord.User, gamertag: str, originating_realm: str, type_of_ban: str, *, actor_id: int
 ):
-    return BanishBlacklistForm(bot, user, gamertag, originating_realm, type_of_ban)
+    return BanishBlacklistForm(bot, user, gamertag, originating_realm, type_of_ban, actor_id)

@@ -9,6 +9,7 @@ from utils.core_features.__common import (
     ensure_profile_exists,
 )
 from .__profile_views import RealmSelectionView
+from utils.core_features.__guild import legacy_realm_guild
 
 # Constants
 FONT_PATH = "./data/fonts/Minecraft-Seven_v2-1.ttf"
@@ -91,7 +92,8 @@ async def generate_profile_card(bot, interaction, profile):
         next_role_name,
     )
     draw_console_usernames(image, query)
-    draw_realms_info(image, query)
+    if legacy_realm_guild(interaction.guild_id):
+        draw_realms_info(image, query)
     image = add_rounded_corners(image, radius=30)
 
     buffer_output = io.BytesIO()
@@ -160,11 +162,11 @@ async def generate_profile_embed(profile: Member, guild_id: int) -> Embed | None
             value=f"{query.Switch} - {query.SwitchNNID}",
             inline=False,
         )
-    if query.RealmsJoined != "None":
+    if legacy_realm_guild(guild_id) and query.RealmsJoined != "None":
         embed.add_field(
             name="🏰 Member of Realms", value=query.RealmsJoined, inline=False
         )
-    if query.RealmsAdmin != "None":
+    if legacy_realm_guild(guild_id) and query.RealmsAdmin != "None":
         embed.add_field(name="🛡️ Admin of Realms", value=query.RealmsAdmin, inline=False)
 
     return embed

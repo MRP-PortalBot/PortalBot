@@ -30,6 +30,10 @@ class UtilityCommands(app_commands.Group):
     async def check_reminders(self):
         await run_reminder_loop(self.bot)
 
+    @check_reminders.before_loop
+    async def before_reminders(self):
+        await self.bot.wait_until_ready()
+
     # ========== /utility ping ==========
     @app_commands.command(name="ping", description="Ping the bot")
     async def ping(self, interaction: discord.Interaction):

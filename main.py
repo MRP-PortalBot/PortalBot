@@ -9,22 +9,17 @@ __author__ = "M.R.P Bot Development"
 import logging
 import os
 import time
-from pathlib import Path
 
 import discord
-from alive_progress import alive_bar
 from discord import app_commands
 from discord.ext import commands
-from discord_sentry_reporting import use_sentry
 from dotenv import load_dotenv
 from pygit2 import Repository, GIT_DESCRIBE_TAGS
-from sentry_sdk.integrations.flask import FlaskIntegration
-from sentry_sdk.integrations.logging import LoggingIntegration
 
 from utils.database import __database as database
-from utils.database.__database import init_database
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
 from utils.core_features.__constants import DEFAULT_PREFIX
+from utils.core_features.__guild import platform_administrator
 from utils.helpers.__logging_module import get_log
 
 # Centralized error handlers (new)
@@ -38,28 +33,24 @@ logger = logging.getLogger("discord")
 logger.setLevel(logging.INFO)
 
 _log = get_log(__name__)
-_log.info("Starting PortalBot...")
-
-# Load environment variables
-load_dotenv()
-
-# Ensure DB schema exists before anything else
-init_database()
-
-
-def get_extensions():
-    """
-    Auto-discovers non-dunder utility modules under utils/ and loads them as extensions.
-    We still explicitly load some dunder-named management cogs before this (see setup_hook).
-    """
-    extensions = ["jishaku"]
-    for file in Path("utils").glob("**/*.py"):
-        # Skip private/dunder helpers and explicit skips
-        if "!" in file.name or "__" in file.name:
-            continue
-        extensions.append(str(file).replace("/", ".").replace("\\", ".").replace(".py", ""))
-    _log.info(f"Extensions found: {extensions}")
-    return extensions
+EXTENSIONS = (
+    "utils.admin.bot_management.__bm_bootstrap",
+    "utils.admin.bot_management.__bm_listeners",
+    "jishaku",
+    "utils.admin.admin_core.admin_main",
+    "utils.admin.bot_management.bm_main",
+    "utils.admin.diagnostics.debug_main",
+    "utils.admin_mrp.admin_mrp_main",
+    "utils.banned_list.bl_main",
+    "utils.build_competitions.bc_main",
+    "utils.core_features.cf_main",
+    "utils.daily_questions.dq_main",
+    "utils.events.events_main",
+    "utils.level_system.ls_main",
+    "utils.profile.profile_main",
+    "utils.realm_profiles.rp_main",
+    "utils.rules.rules_main",
+)
 
 
 class PBCommandTree(app_commands.CommandTree):
@@ -130,65 +121,12 @@ class PortalBot(commands.Bot):
                 pass
 
     async def setup_hook(self) -> None:
-        _log.info("Initializing cogs...")
-
-        # 1) Load critical dunder-named management cogs explicitly
-        #    They are skipped by the auto-loader and contain on_ready bootstrap and join listeners
-        critical_exts = [
-            "utils.admin.bot_management.__bm_bootstrap",
-            "utils.admin.bot_management.__bm_listeners",
-        ]
-        for ext in critical_exts:
-            try:
-                await self.load_extension(ext)
-                _log.info(f"Loaded critical extension: {ext}")
-            except commands.ExtensionAlreadyLoaded:
-                await self.unload_extension(ext)
-                await self.load_extension(ext)
-                _log.warning(f"Reloaded critical extension: {ext}")
-            except Exception:
-                _log.exception(f"Failed to load critical extension: {ext}")
-                raise
-
-        # 2) Load the rest via discovery
-        exts = get_extensions()
-        with alive_bar(len(exts), ctrl_c=False, bar="bubbles", title="Initializing Cogs:") as bar:
-            for ext in exts:
-                try:
-                    await self.load_extension(ext)
-                    _log.info(f"Successfully loaded extension: {ext}")
-                except commands.ExtensionAlreadyLoaded:
-                    await self.unload_extension(ext)
-                    await self.load_extension(ext)
-                    _log.warning(f"Reloaded extension: {ext}")
-                except commands.ExtensionNotFound:
-                    _log.error(f"Extension not found: {ext}")
-                    raise
-                except Exception:
-                    _log.exception(f"Failed to load extension: {ext}")
-                    raise
-                bar()
-
-        # 3) Sync app commands once after all cogs are loaded
-        try:
-            synced = await self.tree.sync()
-            _log.info(f"✅ Synced {len(synced)} slash commands with Discord.")
-        except Exception as e:
-            _log.error(f"❌ Failed to sync application commands: {e}", exc_info=True)
+        database.configure_database(application_id=self.application_id)
+        for extension in EXTENSIONS:
+            await self.load_extension(extension)
 
     async def is_owner(self, user: discord.User):
-        # Your Administrators.discordID is a TextField — compare to str(user.id)
-        database.db.connect(reuse_if_open=True)
-        try:
-            query = database.Administrators.select().where(
-                (database.Administrators.TierLevel >= 3)
-                & (database.Administrators.discordID == str(user.id))
-            )
-            is_owner = query.exists()
-        finally:
-            database.db.close()
-        _log.info(f"User {user} owner check: {'Yes' if is_owner else 'No'}")
-        return is_owner or await super().is_owner(user)
+        return platform_administrator(user.id) or await super().is_owner(user)
 
     @property
     def version(self):
@@ -220,29 +158,9 @@ class PortalBot(commands.Bot):
         return self._start_time
 
 
-bot = PortalBot(time.time())
-
-if os.getenv("sentry_dsn"):
-    sentry_logging = LoggingIntegration(
-        level=logging.INFO,
-        event_level=logging.ERROR,
-    )
-    use_sentry(
-        bot,
-        dsn=os.getenv("sentry_dsn"),
-        traces_sample_rate=1.0,
-        integrations=[FlaskIntegration(), sentry_logging],
-    )
-    _log.info("Sentry integration enabled.")
-
 if __name__ == "__main__":
-    try:
-        token = os.getenv("token")
-        if not token:
-            _log.error("Bot token not found in environment variables.")
-            raise SystemExit(1)
-
-        _log.info("Running PortalBot...")
-        bot.run(token)
-    except Exception as e:
-        _log.exception(f"Failed to run PortalBot: {e}")
+    load_dotenv()
+    token = os.getenv("token")
+    if not token:
+        raise SystemExit("Bot token is required.")
+    PortalBot(time.time()).run(token)

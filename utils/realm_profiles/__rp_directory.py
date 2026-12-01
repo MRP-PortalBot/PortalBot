@@ -109,7 +109,10 @@ class RealmDirectoryCog(commands.Cog):
                 # Fetch channels to avoid removing entries because of a stale cache.
                 channels = {c.id: c for c in await channel.guild.fetch_channels()
                             if isinstance(c, discord.TextChannel)}
-                profiles = list(RealmProfile.select().where(RealmProfile.archived == False))
+                profiles = list(RealmProfile.select().where(
+                    (RealmProfile.archived == False)
+                    & RealmProfile.channel_id.in_([str(channel_id) for channel_id in channels])
+                ))
                 await reconcile_messages(
                     channel, self.bot.user.id, directory_embeds(profiles, channels)
                 )

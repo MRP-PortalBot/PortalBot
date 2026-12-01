@@ -7,6 +7,7 @@ from typing import Union
 
 from utils.database import __database as database
 from utils.helpers.__logging_module import get_log
+from utils.core_features.__guild import guild_config
 
 _log = get_log(__name__)
 
@@ -44,9 +45,7 @@ async def fetch_admins_by_level(bot, level: int):
 def get_bot_data_for_server(guild_id: Union[int, str]):
     """Fetch BotData directly from the database for the specified guild."""
     try:
-        bot_data = database.BotData.get_or_none(
-            database.BotData.server_id == str(guild_id)
-        )
+        bot_data = guild_config(guild_id)
         if bot_data:
             _log.info(
                 f"BotData loaded from DB: Prefix: {bot_data.prefix}, Server ID: {bot_data.server_id}"
@@ -70,20 +69,9 @@ def load_config():
         Tuple[dict, Path]: The config dictionary and the Path object.
     """
     config_file = Path("botconfig.json")
-    try:
-        config_file.touch(exist_ok=True)
-        if config_file.read_text() == "":
-            config_file.write_text("{}")
-        with config_file.open("r") as f:
-            config = json.load(f)
-    except (IOError, json.JSONDecodeError) as e:
-        _log.error(f"Failed to load configuration: {e}")
-        raise e
-    return config, config_file
-
-
-# Global load on import
-config, config_file = load_config()
+    if not config_file.is_file():
+        return {}, config_file
+    return json.loads(config_file.read_text(encoding="utf-8") or "{}"), config_file
 
 
 # --- DB bootstrap and repair helpers ---

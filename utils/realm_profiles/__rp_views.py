@@ -5,20 +5,21 @@ import re
 import discord
 from discord.ui import View, Button, Modal, TextInput, UserSelect
 from utils.helpers.__logging_module import get_log
-from utils.database.__database import Administrators, RealmProfile
+from utils.database.__database import RealmProfile
+from utils.core_features.__guild import discord_administrator
 from utils.realm_profiles.__rp_directory import APPLICATION_STATUSES, COMMUNITY_TYPES
 from utils.realm_profiles.__rp_logic import (
     create_realm_channel_link_view,
+    guild_realm_profiles,
+    guild_realm_scope,
+    guild_realm_profile,
+    has_realm_operator_role,
     generate_realm_profile_card,
     save_image_from_url,
     _parse_world_start_date,
 )
 
 _log = get_log(__name__)
-
-
-def _get_profile(realm_name: str) -> RealmProfile | None:
-    return RealmProfile.get_or_none(RealmProfile.realm_name == realm_name)
 
 
 def _field_default(profile: RealmProfile, field_name: str) -> str | None:
@@ -33,17 +34,6 @@ def _safe_member_count(value: str) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
-
-
-def _is_admin(user_id: int, required_level: int = 3) -> bool:
-    return (
-        Administrators.select()
-        .where(
-            (Administrators.TierLevel >= required_level)
-            & (Administrators.discordID == str(user_id))
-        )
-        .exists()
-    )
 
 
 def _channel_topic(description: object) -> str:
@@ -63,19 +53,6 @@ def _realm_channel_name(realm_name: object, emoji: object) -> str:
 
 def _realm_op_role_name(realm_name: object) -> str:
     return f"{str(realm_name or '').strip()} OP"[:100]
-
-
-def _user_can_manage_realm(user: discord.Member, realm_name: str) -> bool:
-    profile = _get_profile(realm_name)
-    user_roles = getattr(user, "roles", [])
-
-    if profile and getattr(profile, "op_role_id", None):
-        role_id = str(profile.op_role_id)
-        if role_id != "0":
-            return any(str(role.id) == role_id for role in user_roles)
-
-    expected_role_name = f"{realm_name} OP"
-    return any(role.name == expected_role_name for role in user_roles)
 
 
 async def _get_realm_channel(
@@ -184,7 +161,7 @@ class RealmManagerPanel(View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         expected_role_name = f"{self.realm_name} OP"
 
-        if interaction.user.id != self.user.id or not _user_can_manage_realm(
+        if interaction.user.id != self.user.id or not has_realm_operator_role(
             interaction.user, self.realm_name
         ):
             await interaction.response.send_message(
@@ -214,9 +191,9 @@ class ProfileSectionView(View):
         self.add_item(EditProfileSectionButton(section, label, open_modal=True))
 
     async def interaction_check(self, interaction):
-        profile = RealmProfile.get_or_none(RealmProfile.entry_id == self.profile_id)
+        profile = guild_realm_profiles(interaction.guild).where(RealmProfile.entry_id == self.profile_id).first()
         if (interaction.user.id != self.user.id or not profile or profile.archived
-                or not _user_can_manage_realm(interaction.user, profile.realm_name)):
+                or not has_realm_operator_role(interaction.user, profile.realm_name)):
             await interaction.response.send_message(
                 "You must have this realm's OP role to edit its profile.", ephemeral=True,
             )
@@ -240,9 +217,10 @@ class DirectoryInfoSelect(discord.ui.Select):
             value = ""
         field = getattr(RealmProfile, self.field)
         RealmProfile.update({field: value}).where(
+            guild_realm_scope(interaction.guild),
             RealmProfile.entry_id == self.view.profile_id
         ).execute()
-        profile = RealmProfile.get_by_id(self.view.profile_id)
+        profile = guild_realm_profiles(interaction.guild).where(RealmProfile.entry_id == self.view.profile_id).get()
         await interaction.response.edit_message(
             content="✅ Saved. The directory will refresh automatically.",
             view=ProfileSectionView(interaction.user, profile, self.view.section),
@@ -269,7 +247,7 @@ class ViewProfileButton(Button):
                 await interaction.followup.send(error, ephemeral=True)
                 return
 
-            profile = _get_profile(self.view.realm_name)
+            profile = guild_realm_profile(interaction.guild, self.view.realm_name)
             file = discord.File(image_bytes, filename="realm_card.png")
             await interaction.followup.send(
                 file=file,
@@ -313,7 +291,7 @@ class EditProfileSectionButton(Button):
         self.open_modal = open_modal
 
     async def callback(self, interaction: discord.Interaction):
-        profile = _get_profile(self.view.realm_name)
+        profile = guild_realm_profile(interaction.guild, self.view.realm_name)
         if not profile:
             await interaction.response.send_message(
                 f"⚠️ Realm profile `{self.view.realm_name}` was not found.",
@@ -339,14 +317,14 @@ class EditRealmOwnerButton(Button):
         super().__init__(style=discord.ButtonStyle.danger, label=label)
 
     async def callback(self, interaction: discord.Interaction):
-        if not _is_admin(interaction.user.id):
+        if not discord_administrator(interaction.guild, interaction.user):
             await interaction.response.send_message(
                 "🚫 Only admins can edit the stored realm owner.",
                 ephemeral=True,
             )
             return
 
-        profile = _get_profile(self.view.realm_name)
+        profile = guild_realm_profile(interaction.guild, self.view.realm_name)
         if not profile:
             await interaction.response.send_message(
                 f"⚠️ Realm profile `{self.view.realm_name}` was not found.",
@@ -372,7 +350,7 @@ class RealmOwnerSelectView(View):
         self.add_item(RealmOwnerUserSelect())
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.user.id or not _is_admin(interaction.user.id):
+        if interaction.user.id != self.user.id or not discord_administrator(interaction.guild, interaction.user):
             await interaction.response.send_message(
                 "🚫 Only the admin who opened this selector can use it.",
                 ephemeral=True,
@@ -390,7 +368,7 @@ class RealmOwnerUserSelect(UserSelect):
         )
 
     async def callback(self, interaction: discord.Interaction):
-        profile = _get_profile(self.view.realm_name)
+        profile = guild_realm_profile(interaction.guild, self.view.realm_name)
         if not profile:
             await interaction.response.send_message(
                 f"⚠️ Realm profile `{self.view.realm_name}` was not found.",
@@ -495,7 +473,10 @@ class RealmProfileEditModal(Modal):
             self.add_item(text_input)
 
     async def on_submit(self, interaction: discord.Interaction):
-        profile = _get_profile(self.realm_name)
+        if not has_realm_operator_role(interaction.user, self.realm_name):
+            await interaction.response.send_message("Realm operator permission is required.", ephemeral=True)
+            return
+        profile = guild_realm_profile(interaction.guild, self.realm_name)
         if not profile:
             await interaction.response.send_message(
                 f"⚠️ Realm profile `{self.realm_name}` was not found.",
@@ -592,12 +573,19 @@ class UploadImageModal(Modal):
         self.add_item(self.url)
 
     async def on_submit(self, interaction: discord.Interaction):
+        if not has_realm_operator_role(interaction.user, self.realm_name):
+            await interaction.response.send_message("Realm operator permission is required.", ephemeral=True)
+            return
         image_url = self.url.value.strip()
         await interaction.response.defer(ephemeral=True, thinking=True)
 
         try:
             # Validate and save the image
-            save_path = f"./data/images/realms/{self.image_type}s/{self.realm_name}_{self.image_type}.png"
+            profile = guild_realm_profile(interaction.guild, self.realm_name)
+            if not profile:
+                await interaction.followup.send("Realm profile was not found.", ephemeral=True)
+                return
+            save_path = f"./data/images/realms/{self.image_type}s/{interaction.guild_id}_{profile.entry_id}_{self.image_type}.png"
             if not save_image_from_url(image_url, save_path):
                 await interaction.followup.send(
                     "❌ Failed to upload the image. Make sure the URL points to a valid image.",
@@ -605,7 +593,7 @@ class UploadImageModal(Modal):
                 )
                 return
 
-            profile = RealmProfile.get_or_none(RealmProfile.realm_name == self.realm_name)
+            profile = guild_realm_profile(interaction.guild, self.realm_name)
             if not profile:
                 await interaction.followup.send(
                     f"⚠️ Realm profile `{self.realm_name}` was not found.",
