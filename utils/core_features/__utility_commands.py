@@ -1,3 +1,4 @@
+from utils.core_features.__branding import brand_embed
 import asyncio
 import time
 import psutil
@@ -65,7 +66,7 @@ class UtilityCommands(app_commands.Group):
                 icon_url=interaction.user.display_avatar.url,
             )
 
-            await interaction.response.send_message(embed=embed)
+            await interaction.response.send_message(embed=brand_embed(embed, interaction.guild_id, "utility"))
         except Exception as e:
             _log.error(f"Error in /ping command: {e}")
             await interaction.response.send_message(

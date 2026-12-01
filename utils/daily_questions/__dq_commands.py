@@ -7,12 +7,13 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils.database import __database as database
-from utils.helpers.__checks import has_admin_level
-from utils.core_features.__guild import platform_administrator
+from utils.admin.bot_management.__guild_settings import update_setting, notify_audit
+from utils.core_features.__guild import platform_administrator, feature_staff, guild_administrator, require_module
 from utils.helpers.__pagination import paginate_embed
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
 from utils.helpers.__logging_module import get_log
 
+from utils.core_features.__branding import brand_embed
 from .__dq_logic import (
     send_specific_question_to_guild_no_usage,
     renumber_display_order,
@@ -33,9 +34,12 @@ class DailyQuestionCommands(commands.GroupCog, name="daily-question"):
         self.bot = bot
 
     @app_commands.command(name="manage", description="Manage daily questions.")
-    @has_admin_level(2)
     @app_commands.guild_only()
     async def manage(self, interaction: discord.Interaction):
+        if not (feature_staff(interaction.guild, interaction.user, "daily_questions")
+                or platform_administrator(interaction.user.id, tier=2)):
+            await interaction.response.send_message("Daily question staff access is required.", ephemeral=True)
+            return
         await interaction.response.send_message(
             "🔧 Manage Daily Questions:",
             view=DailyQuestionActionView(lambda action: self.authorized_callback(action, interaction.guild_id, interaction.user.id)),
@@ -47,8 +51,16 @@ class DailyQuestionCommands(commands.GroupCog, name="daily-question"):
         callback = self.get_callback(action)
 
         async def run(interaction, *args):
-            if (interaction.guild_id != guild_id or interaction.user.id != actor_id
-                    or not platform_administrator(actor_id, tier=2)):
+            if not await require_module(interaction, "daily_questions"):
+                return
+            if action == "toggle":
+                permitted = guild_administrator(interaction.guild, interaction.user)
+            elif action in {"post", "repost", "suggest"}:
+                permitted = (feature_staff(interaction.guild, interaction.user, "daily_questions")
+                             or platform_administrator(actor_id, tier=2))
+            else:
+                permitted = platform_administrator(actor_id, tier=2)
+            if interaction.guild_id != guild_id or interaction.user.id != actor_id or not permitted:
                 await interaction.response.send_message("Permission denied.", ephemeral=True)
                 return
             await callback(interaction, *args)
@@ -147,7 +159,7 @@ class DailyQuestionCommands(commands.GroupCog, name="daily-question"):
 
             # Send with the standard voting view
             await channel.send(
-                embed=embed,
+                embed=brand_embed(embed, interaction.guild_id, "daily_questions", keep_footer=True),
                 view=QuestionVoteView(self.bot, question.display_order),
             )
 
@@ -244,9 +256,10 @@ class DailyQuestionCommands(commands.GroupCog, name="daily-question"):
     async def toggle_daily_question(self, interaction: discord.Interaction):
         try:
             bot_data = get_bot_data_for_server(str(interaction.guild.id))
-            bot_data.daily_question_enabled = not bot_data.daily_question_enabled
-            bot_data.save()
-            status = "enabled" if bot_data.daily_question_enabled else "disabled"
+            enabled = not bot_data.daily_question_enabled
+            if update_setting(interaction, "modules", "daily_questions", enabled):
+                await notify_audit(interaction, "modules", "daily_questions")
+            status = "enabled" if enabled else "disabled"
             await interaction.response.send_message(
                 f"✅ Daily questions {status}.", ephemeral=True
             )

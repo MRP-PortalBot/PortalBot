@@ -1,4 +1,4 @@
-from utils.core_features.__guild import legacy_moderator
+from utils.core_features.__guild import legacy_moderator, module_enabled
 # utils/banned_list/__bl_commands.py
 
 import discord
@@ -102,7 +102,7 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
             populate_page,  # Async function (required)
             total_pages,  # Int: total number of pages
             ephemeral=True,
-            check=legacy_moderator,
+            check=lambda i: module_enabled(i.guild_id, "moderation") and legacy_moderator(i),
         )
 
     @app_commands.command(name="edit", description="Edit a banned list entry.")

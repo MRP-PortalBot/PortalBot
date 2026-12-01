@@ -10,6 +10,7 @@ from utils.core_features.__common import (
 )
 from .__profile_views import RealmSelectionView
 from utils.core_features.__guild import legacy_realm_guild
+from utils.core_features.__branding import brand_embed
 
 # Constants
 FONT_PATH = "./data/fonts/Minecraft-Seven_v2-1.ttf"
@@ -169,7 +170,7 @@ async def generate_profile_embed(profile: Member, guild_id: int) -> Embed | None
     if legacy_realm_guild(guild_id) and query.RealmsAdmin != "None":
         embed.add_field(name="🛡️ Admin of Realms", value=query.RealmsAdmin, inline=False)
 
-    return embed
+    return brand_embed(embed, guild_id, "profile")
 
 
 # ───────────────────────── SUPPORTING ─────────────────────────

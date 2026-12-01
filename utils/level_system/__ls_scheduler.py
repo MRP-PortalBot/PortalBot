@@ -1,3 +1,4 @@
+from utils.core_features.__guild import module_enabled
 import discord
 import datetime
 from discord.ext import tasks, commands
@@ -24,6 +25,8 @@ class LevelAuditScheduler(commands.Cog):
             return
 
         for guild in self.bot.guilds:
+            if not module_enabled(guild.id, "levels"):
+                continue
             bot_data = database.BotData.get_or_none(
                 database.BotData.server_id == str(guild.id)
             )

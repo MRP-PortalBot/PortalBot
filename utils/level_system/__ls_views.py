@@ -1,3 +1,4 @@
+from utils.core_features.__guild import require_module
 import discord
 from discord.ui import View, Button
 
@@ -54,6 +55,8 @@ class LeaderboardView(View):
         return embed
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await require_module(interaction, "levels"):
+            return False
         return interaction.user.id == self.interaction.user.id
 
     @discord.ui.button(

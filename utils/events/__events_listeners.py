@@ -1,4 +1,6 @@
+from utils.core_features.__guild import module_enabled
 import discord
+from utils.core_features.__branding import brand_embed
 from discord.ext import commands
 from utils.database import __database as database
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
@@ -14,6 +16,10 @@ class MemberJoinListener(commands.Cog):
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member):
         guild = member.guild
+        if not module_enabled(guild.id, "profile"):
+            if module_enabled(guild.id, "welcome"):
+                await self.send_welcome_message(member)
+            return
         guild_id = str(guild.id)
         user_id = str(member.id)
         discordname = f"{member.name}#{member.discriminator}"
@@ -59,7 +65,8 @@ class MemberJoinListener(commands.Cog):
                 database.db.close()
                 _log.debug("Database connection closed.")
 
-        await self.send_welcome_message(member)
+        if module_enabled(guild.id, "welcome"):
+            await self.send_welcome_message(member)
 
     async def send_welcome_message(self, member: discord.Member):
         try:
@@ -104,7 +111,7 @@ class MemberJoinListener(commands.Cog):
                     text=f"Welcome to {guild.name}!", icon_url=guild.icon.url
                 )
 
-            await channel.send(embed=embed)
+            await channel.send(embed=brand_embed(embed, guild.id, "welcome"))
             _log.info(f"Sent welcome message to {member.name} in guild {guild.name}.")
 
         except Exception as e:

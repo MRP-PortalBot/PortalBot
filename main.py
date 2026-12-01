@@ -19,7 +19,7 @@ from pygit2 import Repository, GIT_DESCRIBE_TAGS
 from utils.database import __database as database
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
 from utils.core_features.__constants import DEFAULT_PREFIX
-from utils.core_features.__guild import platform_administrator
+from utils.core_features.__guild import COMMAND_MODULES, platform_administrator, require_module, module_enabled
 from utils.helpers.__logging_module import get_log
 
 # Centralized error handlers (new)
@@ -59,6 +59,14 @@ class PBCommandTree(app_commands.CommandTree):
         self.bot = bot
 
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        module = COMMAND_MODULES.get((interaction.data or {}).get("name"))
+        if module:
+            if interaction.type is discord.InteractionType.autocomplete:
+                if not module_enabled(interaction.guild_id, module):
+                    await interaction.response.autocomplete([])
+                    return False
+            elif not await require_module(interaction, module):
+                return False
         if interaction.user.display_avatar == interaction.user.default_avatar:
             # Keep your existing UX for avatar requirement
             try:

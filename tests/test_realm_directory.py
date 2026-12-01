@@ -120,7 +120,7 @@ class DirectoryTests(unittest.IsolatedAsyncioTestCase):
         application_view = views.ProfileSectionView(user, realm, "Apply")
         self.assertTrue(application_view.children[0].options[-1].default)
         interaction = SimpleNamespace(user=user, guild=object(), response=SimpleNamespace(send_message=AsyncMock()))
-        with patch.object(views, "guild_realm_profiles") as scoped, patch.object(
+        with patch.object(views, "require_module", new=AsyncMock(return_value=True)), patch.object(views, "guild_realm_profiles") as scoped, patch.object(
             views, "has_realm_operator_role", return_value=True
         ):
             scoped.return_value.where.return_value.first.return_value = realm

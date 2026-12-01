@@ -1,3 +1,4 @@
+from utils.core_features.__guild import module_enabled
 import asyncio
 
 import discord
@@ -32,6 +33,8 @@ class RealmCheckInCog(commands.Cog):
     @tasks.loop(hours=1)
     async def monthly_checkin_poster(self):
         for guild in self.bot.guilds:
+            if not module_enabled(guild.id, "realm_profiles"):
+                continue
             bot_data = database.BotData.get_or_none(
                 database.BotData.server_id == str(guild.id)
             )
@@ -104,7 +107,7 @@ class RealmCheckInCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent):
-        if payload.user_id == self.bot.user.id or payload.guild_id is None:
+        if payload.user_id == self.bot.user.id or not module_enabled(payload.guild_id, "realm_profiles"):
             return
 
         guild = self.bot.get_guild(payload.guild_id)

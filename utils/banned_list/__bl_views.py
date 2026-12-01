@@ -1,3 +1,4 @@
+from utils.core_features.__guild import require_module
 from utils.core_features.__guild import legacy_moderator
 # utils/banned_list/__bl_views.py
 
@@ -66,6 +67,8 @@ class BanishBlacklistForm(ui.Modal, title="Blacklist Form"):
 
 
     async def on_submit(self, interaction: discord.Interaction):
+        if not await require_module(interaction, "moderation"):
+            return
         if interaction.user.id != self.actor_id or not legacy_moderator(interaction):
             await interaction.response.send_message("Permission denied.", ephemeral=True)
             return

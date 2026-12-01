@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Union
 
 from utils.database import __database as database
+from utils.database.__guild_models import GuildPreferences
 from utils.helpers.__logging_module import get_log
 from utils.core_features.__guild import guild_config
 
@@ -107,19 +108,21 @@ def _ensure_botdata_for_guild(bot, guild):
     desired_welcome = str(guild.system_channel.id) if guild.system_channel else "0"
 
     if row is None:
-        _create_bot_data(
-            server_name=desired["server_name"],
-            server_id=desired["server_id"],
-            bot_id=desired["bot_id"],
-            prefix=desired["prefix"],
-            pb_test_server_id=desired["pb_test_server_id"],
-            welcome_channel=desired_welcome,
-        )
+        with database.db.atomic():
+            GuildPreferences.get_or_create(guild_id=gid)
+            _create_bot_data(
+                server_name=desired["server_name"],
+                server_id=desired["server_id"],
+                bot_id=desired["bot_id"],
+                prefix=desired["prefix"],
+                pb_test_server_id=desired["pb_test_server_id"],
+                welcome_channel=desired_welcome,
+            )
         _log.info(f"Created BotData for {guild.name} ({gid})")
         return
 
     changed = False
-    if (not row.server_name) or row.server_name != desired["server_name"]:
+    if not row.server_name:
         row.server_name = desired["server_name"]; changed = True
     if (not row.server_id) or row.server_id != desired["server_id"]:
         row.server_id = desired["server_id"]; changed = True
@@ -127,12 +130,6 @@ def _ensure_botdata_for_guild(bot, guild):
         row.bot_id = desired["bot_id"]; changed = True
     if not getattr(row, "prefix", None):
         row.prefix = desired["prefix"]; changed = True
-    if (not getattr(row, "welcome_channel", None)) or row.welcome_channel in ("0", ""):
-        if desired_welcome != "0":
-            row.welcome_channel = desired_welcome; changed = True
-    if getattr(row, "pb_test_server_id", None) != desired["pb_test_server_id"]:
-        row.pb_test_server_id = desired["pb_test_server_id"]; changed = True
-
     if changed:
         row.save()
         _log.info(f"Repaired BotData for {guild.name} ({gid})")
@@ -152,6 +149,7 @@ def _create_bot_data(*, server_name: str, server_id: str, bot_id: str,
         admin_role="0",
         persistent_views=False,
         welcome_channel=welcome_channel,
+        daily_question_enabled=False,
     )
 
 def _create_administrators(owner_ids):

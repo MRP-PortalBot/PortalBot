@@ -1,3 +1,4 @@
+from utils.core_features.__branding import brand_embed
 # utils/daily_questions/dq_logic.py
 
 import pytz
@@ -208,7 +209,7 @@ async def post_question_to_guild(
             return False
 
         view = QuestionVoteView(bot, question_id)
-        await send_channel.send(embed=embed, view=view)
+        await send_channel.send(embed=brand_embed(embed.copy(), guild.id, "daily_questions", keep_footer=True), view=view)
         _log.info(
             f"📤 Posted question #{question_id} to {send_channel.name} in {guild.name} (record={record_to_botdata})."
         )

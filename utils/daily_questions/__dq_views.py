@@ -1,4 +1,4 @@
-from utils.core_features.__guild import guild_config, guild_member, module_enabled, platform_administrator
+from utils.core_features.__guild import guild_config, guild_member, module_enabled, platform_administrator, require_module
 # utils/MRP_Cogs/daily_questions/dq_views.py
 
 import discord
@@ -42,6 +42,8 @@ class DQButton(discord.ui.Button):
 
     async def callback(self, interaction: discord.Interaction):
         view: DailyQuestionActionView = self.view  # type: ignore
+        if not await require_module(interaction, "daily_questions"):
+            return
         callback_func = view.callback_provider(self.action)
 
         if self.action == "new":
@@ -280,7 +282,7 @@ class QuestionSuggestionManager(discord.ui.View):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         config = guild_config(interaction.guild_id)
-        if (config and guild_member(interaction.guild, interaction.user)
+        if (config and module_enabled(interaction.guild_id, "daily_questions") and guild_member(interaction.guild, interaction.user)
                 and str(interaction.channel_id) == str(config.question_suggest_channel)
                 and interaction.message.author.id == interaction.client.user.id
                 and platform_administrator(interaction.user.id)):

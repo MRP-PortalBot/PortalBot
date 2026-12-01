@@ -1,4 +1,4 @@
-from utils.core_features.__guild import legacy_realm_guild
+from utils.core_features.__guild import legacy_realm_guild, require_module
 # utils/admin_mrp/__admin_realm_management.py
 
 from typing import Optional
@@ -375,6 +375,8 @@ class RealmApplicationContinueView(ui.View):
         self.user_id = user_id
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await require_module(interaction, "realm_management"):
+            return False
         if not legacy_realm_guild(interaction.guild_id) or interaction.user.id != self.user_id:
             await interaction.response.send_message(
                 "This realm application belongs to another user.",
@@ -434,6 +436,8 @@ class RealmApplicationModal(ui.Modal):
             self.add_item(text_input)
 
     async def on_submit(self, interaction: discord.Interaction):
+        if not await require_module(interaction, "realm_management"):
+            return
         if not legacy_realm_guild(interaction.guild_id) or (self.user_id is not None and interaction.user.id != self.user_id):
             await interaction.response.send_message(
                 "This realm application belongs to another user.",

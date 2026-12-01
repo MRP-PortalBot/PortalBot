@@ -1,3 +1,4 @@
+from utils.core_features.__guild import require_module
 # utils/profile/__profile_views.py
 
 import discord
@@ -30,6 +31,8 @@ class GameUsernamesModal(Modal, title="Game Usernames"):
         self.add_item(self.nnid)
 
     async def on_submit(self, interaction: discord.Interaction):
+        if not await require_module(interaction, "profile"):
+            return
         try:
             profile = database.PortalbotProfile.get_or_none(
                 database.PortalbotProfile.DiscordLongID == str(interaction.user.id)
@@ -79,6 +82,8 @@ class RealmInfoModal(Modal, title="Realm Information"):
         self.add_item(self.admin)
 
     async def on_submit(self, interaction: discord.Interaction):
+        if not await require_module(interaction, "profile"):
+            return
         if not legacy_realm_guild(interaction.guild_id):
             await interaction.response.send_message("Realm information is unavailable in this server.", ephemeral=True)
             return
@@ -130,6 +135,8 @@ class GameUsernamesButton(Button):
         super().__init__(label="Game Usernames", style=discord.ButtonStyle.primary)
 
     async def callback(self, interaction: discord.Interaction):
+        if not await require_module(interaction, "profile"):
+            return
         await interaction.response.send_modal(GameUsernamesModal())
 
 
@@ -139,6 +146,8 @@ class EditRealmButton(discord.ui.Button):
         self.bot = bot
 
     async def callback(self, interaction: discord.Interaction):
+        if not await require_module(interaction, "profile"):
+            return
         await open_realm_selection_panel(self.bot, interaction)
 
 
@@ -184,6 +193,8 @@ class RealmSelection(discord.ui.Select):
         )
 
     async def callback(self, interaction: discord.Interaction):
+        if not await require_module(interaction, "profile"):
+            return
         if not legacy_realm_guild(interaction.guild_id) or interaction.user.id != self.user_id:
             await interaction.response.send_message("This profile belongs to another member.", ephemeral=True)
             return
@@ -274,6 +285,8 @@ class RealmDropdown(discord.ui.Select):
         self.realm_type = realm_type
 
     async def callback(self, interaction: discord.Interaction):
+        if not await require_module(interaction, "profile"):
+            return
         if not legacy_realm_guild(interaction.guild_id):
             await interaction.response.send_message("Realm information is unavailable in this server.", ephemeral=True)
             return

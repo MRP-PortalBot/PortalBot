@@ -1,349 +1,304 @@
-import discord
-from discord.ui import View, Select, Button, Modal, TextInput
-from typing import Callable, Optional
+"""Ephemeral guild administration panel with stage-aware navigation."""
 import json
 
+import discord
 
-# ---------- Section Select View ---------- #
-class BotConfigSectionSelectView(View):
-    def __init__(self, bot_data: dict, on_update: Callable):
-        super().__init__(timeout=120)
-        self.add_item(
-            ConfigSectionButton("Welcome / Rules", "welcome_rules", bot_data, on_update)
-        )
-        self.add_item(
-            ConfigSectionButton("Bot Settings", "bot_settings", bot_data, on_update)
-        )
-        self.add_item(
-            ConfigSectionButton(
-                "Channel Assignments", "channel_assignments", bot_data, on_update
-            )
-        )
-        self.add_item(
-            ConfigSectionButton("Log Channels", "log_channels", bot_data, on_update)
-        )
+from utils.core_features.__branding import BRAND_FIELDS, brand_embed, resolve_branding
+from utils.core_features.__guild import DELEGABLE_MODULES, MODULES, guild_administrator, guild_config, module_available, module_enabled
+from utils.database.__guild_models import GuildBranding, GuildRoleGrant
+from utils.helpers.__logging_module import get_log
+
+from .__guild_settings import (
+    CHANNELS, FUTURE, GENERAL, ROLES, channel_value, normalize_brand, normalize_general,
+    notify_audit, preferences, readiness, reset_feature_branding, update_setting, valid_channel, valid_role,
+)
+
+_log = get_log(__name__)
+SECTIONS = ("Overview", "General", "Branding", "Permissions", "Channels", "Roles", "Modules", "Integrations")
+WIZARD = ("General", "Roles", "Branding", "Modules", "Channels", "Overview")
+STAGES = ("Community identity", "Administrator role", "Branding", "Optional modules", "Assignments", "Review")
 
 
-# ---------- Section Button ---------- #
-class ConfigSectionButton(Button):
-    def __init__(self, label: str, section: str, bot_data: dict, on_update: Callable):
-        super().__init__(label=label, style=discord.ButtonStyle.primary)
+class PanelSelect(discord.ui.Select):
+    def __init__(self, panel, choices, placeholder, callback, *, row=0):
+        super().__init__(row=row, placeholder=placeholder, options=[
+            discord.SelectOption(label=label, value=value) for value, label in choices
+        ])
+        self.action = callback
+
+    async def callback(self, interaction):
+        await self.action(interaction, self.values[0])
+
+
+class PanelButton(discord.ui.Button):
+    def __init__(self, label, action, *, row=4, style=discord.ButtonStyle.secondary):
+        super().__init__(label=label, style=style, row=row)
+        self.action = action
+
+    async def callback(self, interaction):
+        await self.action(interaction)
+
+
+class SettingModal(discord.ui.Modal):
+    def __init__(self, panel, label, current):
+        super().__init__(title=label)
+        self.panel = panel
+        self.value = discord.ui.TextInput(label=label, default=str(current or "")[:2048],
+                                          max_length=2048, required=False)
+        self.add_item(self.value)
+
+    async def on_submit(self, interaction):
+        if not await self.panel.interaction_check(interaction):
+            return
+        try:
+            field = self.panel.field
+            normalizer = normalize_brand if self.panel.section == "Branding" else normalize_general
+            value = normalizer(field, self.value.value)
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        await self.panel.save(interaction, value)
+
+
+class ChannelPicker(discord.ui.ChannelSelect):
+    def __init__(self, panel):
+        self.panel = panel
+        super().__init__(
+            row=2, placeholder="Select guild channels",
+            channel_types=[discord.ChannelType.forum if panel.field == "submission_forum_id"
+                           else discord.ChannelType.text],
+            min_values=0, max_values=25 if panel.field == "blocked_channels" else 1,
+        )
+
+    async def callback(self, interaction):
+        ids = [str(channel.id) for channel in self.values]
+        value = json.dumps(sorted(ids)) if self.panel.field == "blocked_channels" else (ids[0] if ids else None)
+        await self.panel.save(interaction, value)
+
+
+class RolePicker(discord.ui.RoleSelect):
+    def __init__(self, panel):
+        self.panel = panel
+        super().__init__(row=2, placeholder="Select guild roles", min_values=0,
+                         max_values=25 if panel.section == "Permissions" else 1)
+
+    async def callback(self, interaction):
+        ids = [str(role.id) for role in self.values]
+        value = json.dumps(sorted(ids)) if self.panel.section == "Permissions" else (ids[0] if ids else None)
+        await self.panel.save(interaction, value)
+
+
+class GuildConfigPanel(discord.ui.View):
+    def __init__(self, guild, actor_id, section="Overview", field=None, feature="", wizard=False):
+        super().__init__(timeout=300)
+        self.guild = guild
+        self.actor_id = actor_id
         self.section = section
-        self.bot_data = bot_data
-        self.on_update = on_update
+        self.field = field
+        self.feature = feature
+        self.wizard = wizard
+        self.config = guild_config(guild.id)
+        self.prefs = preferences(guild.id)
+        self.step = self.prefs.setup_step if self.prefs else 6
+        self.add_item(PanelSelect(self, [(s, s) for s in SECTIONS], section, self.navigate))
+        fields = {
+            "General": GENERAL, "Branding": {**BRAND_FIELDS, "nickname": "Bot nickname (guild-wide)"},
+            "Channels": CHANNELS, "Roles": ROLES,
+            "Permissions": {key: label for key, label in MODULES.items() if key in DELEGABLE_MODULES and module_available(guild.id, key)},
+            "Modules": MODULES,
+        }
+        if section in fields:
+            self.add_item(PanelSelect(self, fields[section].items(), "Select a setting", self.select_field, row=1))
+        if section == "Branding":
+            choices = [("guild", "Guild defaults"), ("utility", "Utility"), *MODULES.items()]
+            self.add_item(PanelSelect(self, choices, "Branding scope", self.select_feature, row=2))
+            if feature:
+                self.add_item(PanelButton("Reset feature branding", self.confirm_feature_reset, row=3))
+        if field:
+            if section in {"General", "Branding"}:
+                self.add_item(PanelButton("Edit", self.open_modal, row=3))
+                if section == "Branding" and field != "nickname":
+                    self.add_item(PanelButton("Reset property", self.reset_property, row=3))
+            elif section == "Channels":
+                self.add_item(ChannelPicker(self))
+            elif section in {"Roles", "Permissions"}:
+                self.add_item(RolePicker(self))
+            elif section == "Modules" and module_available(guild.id, field):
+                self.add_item(PanelButton("Disable" if module_enabled(guild.id, field) else "Enable", self.toggle))
+        if self.step < 6:
+            if wizard:
+                self.add_item(PanelButton("Finish setup" if self.step == 5 else "Continue setup", self.next_step,
+                                          style=discord.ButtonStyle.primary))
+            else:
+                self.add_item(PanelButton("Resume setup", self.resume, style=discord.ButtonStyle.primary))
 
-    async def callback(self, interaction: discord.Interaction):
-        if self.section == "welcome_rules":
-            await interaction.response.send_message(
-                "📋 Edit Welcome / Rules Settings",
-                view=WelcomeRulesView(self.bot_data, self.on_update),
-                ephemeral=True,
-            )
-        elif self.section == "bot_settings":
-            await interaction.response.send_message(
-                "⚙️ Edit Bot Settings",
-                view=BotSettingsView(self.bot_data, self.on_update),
-                ephemeral=True,
-            )
-        elif self.section == "channel_assignments":
-            await interaction.response.send_message(
-                "📺 Edit Channel Assignments",
-                view=ChannelAssignmentView(self.bot_data, self.on_update),
-                ephemeral=True,
-            )
-        elif self.section == "log_channels":
-            await interaction.response.send_message(
-                "🪵 Edit Log Channels",
-                view=LogChannelAssignmentView(self.bot_data, self.on_update),
-                ephemeral=True,
-            )
+    async def interaction_check(self, interaction):
+        if (interaction.guild_id == self.guild.id and interaction.user.id == self.actor_id
+                and guild_administrator(interaction.guild, interaction.user)):
+            return True
+        await interaction.response.send_message("Only the original guild administrator can use this panel.", ephemeral=True)
+        return False
 
+    async def on_error(self, interaction, error, item):
+        _log.error("Guild configuration interaction failed", exc_info=error)
+        send = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
+        await send("The configuration action could not be completed.", ephemeral=True)
 
-# ---------- Modal for Input ---------- #
-class SingleValueInputModal(Modal):
-    def __init__(self, field_name: str, default: str, callback: Callable):
-        super().__init__(title=f"Set {field_name.replace('_', ' ').title()}")
-        self.field_name = field_name
-        self.callback = callback
+    def current(self):
+        if not self.field:
+            return None
+        if self.field == "nickname":
+            return self.prefs.nickname if self.prefs else None
+        if self.field == "timezone":
+            return self.prefs.timezone if self.prefs else "UTC"
+        if self.section == "Branding":
+            row = GuildBranding.get_or_none(
+                (GuildBranding.guild_id == str(self.guild.id)) & (GuildBranding.feature == self.feature)
+            )
+            value = getattr(row, self.field, None)
+            return f"#{value:06X}" if self.field == "color" and value is not None else value
+        if self.section in {"Channels", "Roles"}:
+            return channel_value(self.guild, self.config, self.field)
+        if self.section == "Permissions":
+            grants = GuildRoleGrant.select().where(
+                (GuildRoleGrant.guild_id == str(self.guild.id)) & (GuildRoleGrant.module == self.field)
+            )
+            return ", ".join(f"<@&{grant.role_id}>" if valid_role(self.guild, grant.role_id)
+                             else f"Missing role ({grant.role_id})" for grant in grants)
+        return getattr(self.config, self.field, None)
 
-        self.input = TextInput(
-            label="New Value", default=default, required=True, max_length=300
+    def embed(self):
+        description = ""
+        if self.wizard and self.step < 6:
+            description = f"Setup step {self.step + 1}/6 · {STAGES[self.step]}\nChanges save as you go. Optional settings can be skipped."
+        embed = discord.Embed(title=f"Guild configuration · {self.section}", description=description or None,
+                              color=discord.Color.blurple())
+        if self.section in {"Overview", "Modules"}:
+            embed.add_field(name="Community", value=self.config.server_name or self.guild.name, inline=False)
+            if self.section == "Overview":
+                embed.add_field(name="Setup", value="Complete" if self.step >= 6 else STAGES[self.step])
+            states = []
+            for key, label in MODULES.items():
+                state, missing = readiness(self.guild, self.config, key)
+                states.append(f"**{label}** · {state}" + (f" ({', '.join(missing)})" if missing else ""))
+            embed.add_field(name="Community modules", value="\n".join(states), inline=False)
+        elif self.section == "Branding":
+            resolved = resolve_branding(self.guild.id, self.feature)
+            scope_label = "Utility" if self.feature == "utility" else MODULES.get(self.feature, "Guild defaults")
+            embed.add_field(name="Preview scope", value=scope_label)
+            embed.set_author(name="PortalBot")
+            embed.set_footer(text="PortalBot · Branding preview")
+            brand_embed(embed, self.guild.id, self.feature)
+            # Keep the resolved result available even when a configured image fails to render.
+            embed.add_field(name="Custom settings", value=", ".join(BRAND_FIELDS[k] for k in resolved) or "None", inline=False)
+        elif self.section == "Integrations":
+            embed.add_field(name="Unavailable", value="\n".join(FUTURE), inline=False)
+        elif self.section == "Channels":
+            lines = []
+            for field, label in CHANNELS.items():
+                value = channel_value(self.guild, self.config, field)
+                if field == "blocked_channels":
+                    lines.append(f"**{label}** · " + (str(value)[:150] if value else "Unassigned"))
+                    continue
+                channel = valid_channel(self.guild, field, value)
+                lines.append(f"**{label}** · " + (channel.mention if channel else "Missing or invalid"))
+            embed.add_field(name="Assignments", value="\n".join(lines), inline=False)
+        elif self.section == "Roles":
+            lines = []
+            for key, label in ROLES.items():
+                role = valid_role(self.guild, channel_value(self.guild, self.config, key))
+                lines.append(f"**{label}** · " + (role.mention if role else "Missing or invalid"))
+            embed.add_field(name="Assignments", value="\n".join(lines), inline=False)
+        if self.field and self.section not in {"Modules"}:
+            value = self.current()
+            embed.add_field(name="Selected setting", value=f"{self.field.replace('_', ' ')}\n{str(value)[:850] if value is not None else 'Inherited or unassigned'}", inline=False)
+        return embed
+
+    async def redraw(self, interaction, section=None, field=None, feature=None, wizard=None):
+        panel = GuildConfigPanel(
+            interaction.guild, self.actor_id, section or self.section, field,
+            self.feature if feature is None else feature, self.wizard if wizard is None else wizard,
         )
-        self.add_item(self.input)
+        await interaction.response.edit_message(embed=panel.embed(), view=panel)
 
-    async def on_submit(self, interaction: discord.Interaction):
-        await self.callback(interaction, self.field_name, self.input.value)
+    async def navigate(self, interaction, section):
+        await self.redraw(interaction, section, wizard=False)
 
+    async def select_field(self, interaction, field):
+        await self.redraw(interaction, field=field)
 
-# ---------- Dropdown Wrappers with Pagination ---------- #
-class PaginatedDropdownView(View):
-    def __init__(
-        self,
-        options: list,
-        field_name: str,
-        callback: Callable,
-        is_multi: bool = False,
-        page_size: int = 25,
-    ):
-        super().__init__(timeout=60)
-        self.options = options
-        self.field_name = field_name
-        self.callback = callback
-        self.page_size = page_size
-        self.page = 0
-        self.is_multi = is_multi
-        self._update_dropdown()
+    async def select_feature(self, interaction, feature):
+        await self.redraw(interaction, field=self.field, feature="" if feature == "guild" else feature)
 
-    def _update_dropdown(self):
-        self.clear_items()
-        start = self.page * self.page_size
-        end = start + self.page_size
-        page_options = self.options[start:end]
+    async def open_modal(self, interaction):
+        labels = GENERAL if self.section == "General" or self.field == "nickname" else BRAND_FIELDS
+        await interaction.response.send_modal(SettingModal(self, labels[self.field], self.current()))
 
-        if self.is_multi:
-            dropdown = MultiSelectDropdown(self.field_name, page_options, self.callback)
+    async def confirm_feature_reset(self, interaction):
+        confirmation = discord.ui.View(timeout=60)
+
+        async def reset(confirmed):
+            if not await self.interaction_check(confirmed):
+                return
+            try:
+                changed = reset_feature_branding(confirmed, self.feature)
+            except PermissionError as exc:
+                await confirmed.response.send_message(str(exc), ephemeral=True)
+                return
+            await confirmed.response.edit_message(
+                content="Feature branding reset." if changed else "No overrides were set.", view=None,
+            )
+            if changed:
+                await notify_audit(confirmed, "branding", self.feature)
+
+        confirmation.add_item(PanelButton("Confirm reset", reset, style=discord.ButtonStyle.danger))
+        await interaction.response.send_message(
+            "Reset all overrides for this feature to their inherited values?", view=confirmation, ephemeral=True,
+        )
+
+    async def reset_property(self, interaction):
+        await self.save(interaction, None)
+
+    async def toggle(self, interaction):
+        await self.save(interaction, not module_enabled(interaction.guild_id, self.field))
+
+    async def resume(self, interaction):
+        if self.step < 6:
+            await self.redraw(interaction, WIZARD[self.step], wizard=True)
+
+    async def next_step(self, interaction):
+        await self.save(interaction, self.step + 1, category="setup", field="setup_step")
+
+    async def save(self, interaction, value, *, category=None, field=None):
+        field = field or self.field
+        category = category or ("general" if field == "nickname" else self.section.lower())
+        if value is None and category in {"roles", "channels"} and field not in {
+            "audit_channel", "submission_forum_id", "announce_role_id", "announce_channel_id", "discussion_channel_id"
+        }:
+            value = "0"
+        try:
+            changed = update_setting(interaction, category, field, value,
+                                     feature=self.feature if category == "branding" else "")
+        except (ValueError, PermissionError) as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        nickname_failed = False
+        if field == "nickname" and interaction.guild.me and interaction.guild.me.nick != value:
+            await interaction.response.defer()
+            try:
+                await interaction.guild.me.edit(nick=value, reason="PortalBot guild branding")
+            except discord.HTTPException:
+                nickname_failed = True
+        panel = GuildConfigPanel(interaction.guild, self.actor_id, self.section, self.field, self.feature, self.wizard)
+        if category == "setup":
+            panel = GuildConfigPanel(interaction.guild, self.actor_id,
+                                     WIZARD[panel.step] if panel.step < 6 else "Overview", wizard=panel.step < 6)
+        status = "Saved." if changed else "No change."
+        if nickname_failed:
+            status = "Nickname saved. Discord refused to apply it; check Change Nickname permission."
+        if interaction.response.is_done():
+            await interaction.edit_original_response(content=status, embed=panel.embed(), view=panel)
         else:
-            dropdown = SingleSelectDropdown(
-                self.field_name, page_options, self.callback
-            )
-
-        self.add_item(dropdown)
-
-        if self.page > 0:
-            self.add_item(PaginateButton("⬅️ Prev", self, -1))
-        if end < len(self.options):
-            self.add_item(PaginateButton("Next ➡️", self, 1))
-
-
-class PaginateButton(Button):
-    def __init__(self, label: str, view: PaginatedDropdownView, direction: int):
-        super().__init__(label=label, style=discord.ButtonStyle.secondary)
-        self.view_ref = view
-        self.direction = direction
-
-    async def callback(self, interaction: discord.Interaction):
-        self.view_ref.page += self.direction
-        self.view_ref._update_dropdown()
-        await interaction.response.edit_message(view=self.view_ref)
-
-
-class SingleSelectDropdown(Select):
-    def __init__(self, field_name: str, options: list, callback: Callable):
-        self.field_name = field_name
-        self._wrapped_callback = lambda i: callback(i, self.field_name, self.values[0])
-
-        super().__init__(
-            placeholder="Choose an option...",
-            options=[
-                discord.SelectOption(label=o.name, value=str(o.id)) for o in options
-            ],
-            min_values=1,
-            max_values=1,
-        )
-
-    async def callback(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True)  # <--- ADD THIS
-        await self._wrapped_callback(interaction)
-
-
-class MultiSelectDropdown(Select):
-    def __init__(self, field_name: str, options: list, callback: Callable):
-        self.field_name = field_name
-        self._original_callback = callback
-
-        super().__init__(
-            placeholder="Select multiple...",
-            options=[discord.SelectOption(label=o.name, value=str(o.id)) for o in options],
-            min_values=0,
-            max_values=min(25, len(options)),
-        )
-
-    async def callback(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True)
-
-        # Convert self.values (a list of strings) to proper JSON
-        json_values = json.dumps(self.values)  # ensures double quotes
-        await self._original_callback(interaction, self.field_name, json_values)
-
-
-
-
-# ---------- Buttons ---------- #
-class SettingButton(Button):
-    def __init__(
-        self,
-        label: str,
-        field_name: str,
-        setting_type: str,
-        bot_data: dict,
-        on_update: Callable,
-    ):
-        super().__init__(label=label, style=discord.ButtonStyle.secondary)
-        self.field_name = field_name
-        self.setting_type = setting_type  # 'text', 'channel', 'role', 'multi_channel'
-        self.bot_data = bot_data
-        self.on_update = on_update
-
-    async def callback(self, interaction: discord.Interaction):
-        if self.setting_type == "text":
-            await interaction.response.send_modal(
-                SingleValueInputModal(
-                    self.field_name,
-                    str(self.bot_data.get(self.field_name, "")),
-                    self.on_update,
-                )
-            )
-        elif self.setting_type == "channel":
-            channels = interaction.guild.text_channels
-            await interaction.response.send_message(
-                f"Select a new channel for **{self.label}**:",
-                ephemeral=True,
-                view=PaginatedDropdownView(
-                    list(channels), self.field_name, self.on_update
-                ),
-            )
-        elif self.setting_type == "multi_channel":
-            channels = interaction.guild.text_channels
-            await interaction.response.send_message(
-                f"Select channels to block for **{self.label}**:",
-                ephemeral=True,
-                view=PaginatedDropdownView(
-                    list(channels), self.field_name, self.on_update, is_multi=True
-                ),
-            )
-        elif self.setting_type == "role":
-            roles = interaction.guild.roles
-            await interaction.response.send_message(
-                f"Select a new role for **{self.label}**:",
-                ephemeral=True,
-                view=PaginatedDropdownView(
-                    list(roles), self.field_name, self.on_update
-                ),
-            )
-
-
-# ---------- Section Views ---------- #
-class WelcomeRulesView(View):
-    def __init__(self, bot_data: dict, on_update: Callable):
-        super().__init__(timeout=180)
-        self.add_item(
-            SettingButton("Server Name", "server_name", "text", bot_data, on_update)
-        )
-        self.add_item(
-            SettingButton(
-                "Server Description", "server_desc", "text", bot_data, on_update
-            )
-        )
-        self.add_item(
-            SettingButton("Invite Link", "server_invite", "text", bot_data, on_update)
-        )
-        self.add_item(
-            SettingButton(
-                "Other Info 1 Title", "other_info_1_title", "text", bot_data, on_update
-            )
-        )
-        self.add_item(
-            SettingButton(
-                "Other Info 1 Text", "other_info_1_text", "text", bot_data, on_update
-            )
-        )
-        self.add_item(
-            SettingButton(
-                "Other Info 2 Title", "other_info_2_title", "text", bot_data, on_update
-            )
-        )
-        self.add_item(
-            SettingButton(
-                "Other Info 2 Text", "other_info_2_text", "text", bot_data, on_update
-            )
-        )
-        self.add_item(
-            SettingButton(
-                "Welcome Channel", "welcome_channel", "channel", bot_data, on_update
-            )
-        )
-        self.add_item(
-            SettingButton(
-                "Rule Channel", "rule_channel", "channel", bot_data, on_update
-            )
-        )
-
-
-class BotSettingsView(View):
-    def __init__(self, bot_data: dict, on_update: Callable):
-        super().__init__(timeout=180)
-        self.add_item(SettingButton("Prefix", "prefix", "text", bot_data, on_update))
-        self.add_item(
-            SettingButton("Admin Role ID", "admin_role", "role", bot_data, on_update)
-        )
-        self.add_item(
-            SettingButton(
-                "Daily Questions Enabled",
-                "daily_question_enabled",
-                "text",
-                bot_data,
-                on_update,
-            )
-        )
-        self.add_item(
-            SettingButton("Cooldown Time", "cooldown_time", "text", bot_data, on_update)
-        )
-        self.add_item(
-            SettingButton(
-                "Points Per Message", "points_per_message", "text", bot_data, on_update
-            )
-        )
-        self.add_item(
-            SettingButton(
-                "Blocked Channels",
-                "blocked_channels",
-                "multi_channel",
-                bot_data,
-                on_update,
-            )
-        )
-        self.add_item(
-            SettingButton(
-                "Enable Weekly Audit",
-                "enable_weekly_audit",
-                "text",
-                bot_data,
-                on_update,
-            )
-        )
-
-
-class ChannelAssignmentView(View):
-    def __init__(self, bot_data: dict, on_update: Callable):
-        super().__init__(timeout=180)
-        fields = [
-            ("Banned List Channel", "bannedlist_response_channel"),
-            ("Daily Question Channel", "daily_question_channel"),
-            ("Suggestions Channel", "question_suggest_channel"),
-            ("Bot Spam Channel", "bot_spam_channel"),
-            ("Realm Response Channel", "realm_channel_response"),
-            ("General Channel", "general_channel"),
-            ("Mod Channel", "mod_channel"),
-        ]
-        for label, field in fields:
-            self.add_item(SettingButton(label, field, "channel", bot_data, on_update))
-
-
-class LogChannelAssignmentView(View):
-    def __init__(self, bot_data: dict, on_update: Callable):
-        super().__init__(timeout=180)
-        self.add_item(
-            SettingButton(
-                "Message Log Channel", "message_log", "channel", bot_data, on_update
-            )
-        )
-        self.add_item(
-            SettingButton(
-                "Member Log Channel", "member_log", "channel", bot_data, on_update
-            )
-        )
-        self.add_item(
-            SettingButton(
-                "Server Log Channel", "server_log", "channel", bot_data, on_update
-            )
-        )
+            await interaction.response.edit_message(content=status, embed=panel.embed(), view=panel)
+        if changed:
+            await notify_audit(interaction, category, field)

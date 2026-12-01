@@ -6,7 +6,7 @@ from discord import app_commands, Embed, Color, File
 
 import asyncio
 from utils.database import __database as database
-from utils.admin.admin_core.__admin_commands import has_admin_level
+from utils.core_features.__guild import feature_staff, platform_administrator
 from utils.admin.bot_management.__bm_logic import load_config
 from utils.helpers.__logging_module import get_log
 from utils.core_features.__common import calculate_level
@@ -30,7 +30,7 @@ class LevelSystemCommands(commands.GroupCog, name="levels"):
     @app_commands.command(
         name="setup", description="Create and organize leveled roles for this server."
     )
-    @has_admin_level(3)
+    @app_commands.check(lambda i: feature_staff(i.guild, i.user, "levels") or platform_administrator(i.user.id))
     async def setup_roles(self, interaction: discord.Interaction):
         """Creates roles from the level chart and inserts them into the database."""
         guild = interaction.guild
@@ -209,7 +209,7 @@ class LevelSystemCommands(commands.GroupCog, name="levels"):
         name="audit_roles",
         description="Recheck and fix level roles for all server members.",
     )
-    @has_admin_level(3)
+    @app_commands.check(lambda i: feature_staff(i.guild, i.user, "levels") or platform_administrator(i.user.id))
     async def audit_roles(self, interaction: discord.Interaction):
         guild = interaction.guild
 

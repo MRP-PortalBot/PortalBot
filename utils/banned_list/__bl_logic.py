@@ -1,6 +1,7 @@
 # utils/banned_list/__bl_logic.py
 
 import discord
+from utils.core_features.__branding import brand_embed
 import datetime
 from utils.helpers.__logging_module import get_log
 
@@ -55,7 +56,7 @@ def create_ban_embed(entry_id, interaction, user_data, config) -> discord.Embed:
         text=f"Entry ID: {entry_id} | Reported by {interaction.user.display_name}",
         icon_url=interaction.user.avatar.url if interaction.user.avatar else None,
     )
-    return embed
+    return brand_embed(embed, interaction.guild_id, "moderation")
 
 
 async def send_to_log_channel(interaction, log_channel, embed):

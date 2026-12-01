@@ -1,6 +1,7 @@
 import datetime
 
 import discord
+from utils.core_features.__branding import brand_embed
 import pytz
 from peewee import IntegrityError
 
@@ -241,7 +242,7 @@ async def build_monthly_checkin_embed(
         inline=False,
     )
     embed.set_footer(text="This check-in resets automatically every calendar month.")
-    return embed
+    return brand_embed(embed, guild.id, "realm_profiles")
 
 
 async def add_realm_reactions(

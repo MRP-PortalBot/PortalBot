@@ -1,4 +1,6 @@
 from __future__ import annotations
+from utils.core_features.__guild import feature_staff, guild_administrator, module_enabled, require_module
+from utils.admin.bot_management.__guild_settings import update_setting, notify_audit, notification_role
 
 import datetime
 from typing import Optional
@@ -30,12 +32,12 @@ async def _get_or_create_announce_role(guild: discord.Guild) -> discord.Role:
     """
     cfg = _get_cfg(guild.id)
     if cfg and getattr(cfg, "announce_role_id", None):
-        role = guild.get_role(int(cfg.announce_role_id))
+        role = notification_role(guild, cfg.announce_role_id)
         if role:
             return role
     # Try by name
     role = discord.utils.get(guild.roles, name="Build Comp Notification")
-    if role:
+    if role and notification_role(guild, role.id):
         if cfg and hasattr(cfg, "announce_role_id"):
             cfg.announce_role_id = str(role.id)
             cfg.save()
@@ -85,7 +87,9 @@ class StartSeasonModal(ui.Modal, title="Start Build Season"):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
         guild = interaction.guild
-        if guild is None or not interaction.user.guild_permissions.manage_guild:
+        if not await require_module(interaction, "build"):
+            return
+        if guild is None or not (interaction.user.guild_permissions.manage_guild or feature_staff(guild, interaction.user, "build")):
             return await interaction.followup.send("Manage Server permission is required.", ephemeral=True)
 
         # Parse dates
@@ -207,39 +211,33 @@ class BuildCommands(commands.Cog):
     # ---- Configs ----
 
     @group.command(name="config-set-forum", description="Select the Forum used for submissions & season posts")
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @app_commands.check(lambda i: guild_administrator(i.guild, i.user))
     async def config_set_forum(self, interaction: discord.Interaction, forum_channel: discord.ForumChannel):
-        cfg, _ = database.BuildConfig.get_or_create(guild_id=str(interaction.guild_id))
-        cfg.submission_forum_id = str(forum_channel.id)
-        cfg.save()
-        await interaction.response.send_message(
-            f"Submission & judging forum set to {forum_channel.mention}.", ephemeral=True
-        )
+        await self.save_assignment(interaction, "channels", "submission_forum_id", forum_channel.id)
 
-    @group.command(name="config-set-announce", description="(Optional) Set an announcements channel for cross-posts")
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @group.command(name="config-set-announce", description="Set an announcements channel for cross-posts")
+    @app_commands.check(lambda i: guild_administrator(i.guild, i.user))
     async def config_set_announce(self, interaction: discord.Interaction, channel: discord.TextChannel):
-        cfg, _ = database.BuildConfig.get_or_create(guild_id=str(interaction.guild_id))
-        cfg.announce_channel_id = str(channel.id)
-        cfg.save()
-        await interaction.response.send_message(f"Announcements set to {channel.mention}.", ephemeral=True)
+        await self.save_assignment(interaction, "channels", "announce_channel_id", channel.id)
 
-    @group.command(name="config-set-announce-role", description="(Optional) Set a role to ping for comp updates")
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @group.command(name="config-set-announce-role", description="Set a role to ping for comp updates")
+    @app_commands.check(lambda i: guild_administrator(i.guild, i.user))
     async def config_set_announce_role(self, interaction: discord.Interaction, role: discord.Role):
-        cfg, _ = database.BuildConfig.get_or_create(guild_id=str(interaction.guild_id))
-        if hasattr(cfg, "announce_role_id"):
-            cfg.announce_role_id = str(role.id)
-            cfg.save()
-            await interaction.response.send_message(f"Announcement role set to {role.mention}.", ephemeral=True)
-        else:
-            await interaction.response.send_message(
-                "Heads up: your BuildConfig is missing `announce_role_id` (TextField, null=True).", ephemeral=True
-            )
+        await self.save_assignment(interaction, "roles", "announce_role_id", role.id)
+
+    async def save_assignment(self, interaction, category, field, resource_id):
+        try:
+            changed = update_setting(interaction, category, field, str(resource_id))
+        except (ValueError, PermissionError) as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        await interaction.response.send_message("Assignment saved." if changed else "No change.", ephemeral=True)
+        if changed:
+            await notify_audit(interaction, category, field)
 
     # ---- Start season (modal) ----
     @group.command(name="start-season", description="Open a modal to start a new season")
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @app_commands.check(lambda i: i.guild is not None and (i.user.guild_permissions.manage_guild or feature_staff(i.guild, i.user, "build")))
     async def start_season(self, interaction: discord.Interaction):
         await interaction.response.send_modal(StartSeasonModal(self.bot))
 
@@ -304,7 +302,7 @@ class BuildCommands(commands.Cog):
         max_images="Max images per submission (default 3)",
         chunk_size="Default plot size (e.g., 2x2 chunks)",
     )
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @app_commands.check(lambda i: i.guild is not None and (i.user.guild_permissions.manage_guild or feature_staff(i.guild, i.user, "build")))
     async def post_rules(
         self,
         interaction: discord.Interaction,
@@ -400,7 +398,7 @@ class BuildCommands(commands.Cog):
 
     # ---- Admin safety valve ----
     @group.command(name="force-open-voting", description="Force voting to open and post the ballot")
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @app_commands.check(lambda i: i.guild is not None and (i.user.guild_permissions.manage_guild or feature_staff(i.guild, i.user, "build")))
     async def force_open_voting(self, interaction: discord.Interaction):
         season = (
             database.BuildSeason.select()
@@ -421,7 +419,7 @@ class BuildCommands(commands.Cog):
     # Listen for reaction-role add/remove
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent):
-        if payload.guild_id is None or str(payload.emoji) != NOTIFY_EMOJI:
+        if str(payload.emoji) != NOTIFY_EMOJI or not module_enabled(payload.guild_id, "build"):
             return
         cfg = _get_cfg(payload.guild_id)
         if not cfg or not getattr(cfg, "reaction_message_id", None) or int(cfg.reaction_message_id) != payload.message_id:
@@ -431,7 +429,7 @@ class BuildCommands(commands.Cog):
             return
         role = None
         if cfg and getattr(cfg, "announce_role_id", None):
-            role = guild.get_role(int(cfg.announce_role_id))
+            role = notification_role(guild, cfg.announce_role_id)
         if role is None:
             role = await _get_or_create_announce_role(guild)
         member = guild.get_member(payload.user_id)
@@ -443,7 +441,7 @@ class BuildCommands(commands.Cog):
 
     @commands.Cog.listener()
     async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent):
-        if payload.guild_id is None or str(payload.emoji) != NOTIFY_EMOJI:
+        if str(payload.emoji) != NOTIFY_EMOJI or not module_enabled(payload.guild_id, "build"):
             return
         cfg = _get_cfg(payload.guild_id)
         if not cfg or not getattr(cfg, "reaction_message_id", None) or int(cfg.reaction_message_id) != payload.message_id:
@@ -453,7 +451,7 @@ class BuildCommands(commands.Cog):
             return
         role = None
         if cfg and getattr(cfg, "announce_role_id", None):
-            role = guild.get_role(int(cfg.announce_role_id))
+            role = notification_role(guild, cfg.announce_role_id)
         if role is None:
             role = await _get_or_create_announce_role(guild)
         member = guild.get_member(payload.user_id)

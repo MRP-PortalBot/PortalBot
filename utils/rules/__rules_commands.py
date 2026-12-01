@@ -1,7 +1,8 @@
 import discord
 from discord import app_commands
 from utils.database import __database as database
-from utils.helpers.__checks import has_admin_level
+from utils.core_features.__guild import feature_staff, guild_administrator, platform_administrator
+from utils.admin.bot_management.__guild_settings import update_setting, notify_audit
 from utils.helpers.__logging_module import get_log
 
 from .__rules_logic import update_rule_embed
@@ -129,7 +130,7 @@ class RulesCommands(app_commands.Group):
     @app_commands.describe(
         category="The category for this rule", text="The text of the rule"
     )
-    @has_admin_level(2)
+    @app_commands.check(lambda i: feature_staff(i.guild, i.user, "rules") or platform_administrator(i.user.id, tier=2))
     async def add_rule(
         self, interaction: discord.Interaction, category: str, text: str
     ):
@@ -160,7 +161,7 @@ class RulesCommands(app_commands.Group):
     @app_commands.describe(
         category="The category of the rule", number="The number of the rule to remove"
     )
-    @has_admin_level(2)
+    @app_commands.check(lambda i: feature_staff(i.guild, i.user, "rules") or platform_administrator(i.user.id, tier=2))
     async def remove_rule(
         self, interaction: discord.Interaction, category: str, number: int
     ):
@@ -205,7 +206,7 @@ class RulesCommands(app_commands.Group):
         number="The rule number",
         new_text="The new rule text",
     )
-    @has_admin_level(2)
+    @app_commands.check(lambda i: feature_staff(i.guild, i.user, "rules") or platform_administrator(i.user.id, tier=2))
     async def edit_rule(
         self,
         interaction: discord.Interaction,
@@ -237,26 +238,15 @@ class RulesCommands(app_commands.Group):
     @app_commands.command(
         name="set_channel", description="Set the channel to post server rules."
     )
-    @has_admin_level(2)
+    @app_commands.check(lambda i: guild_administrator(i.guild, i.user))
     async def set_rule_channel(
         self, interaction: discord.Interaction, channel: discord.TextChannel
     ):
         try:
             await interaction.response.defer(ephemeral=True)
-            bot_data = database.BotData.get_or_none(
-                database.BotData.server_id == str(interaction.guild_id)
-            )
-
-            if not bot_data:
-                await interaction.followup.send(
-                    "Bot data not found for this server.", ephemeral=True
-                )
-                return
-
-            _log.info(f"Channel ID is {str(channel.id)}")
-
-            bot_data.rule_channel = str(channel.id)
-            bot_data.save()
+            changed = update_setting(interaction, "channels", "rule_channel", str(channel.id))
+            if changed:
+                await notify_audit(interaction, "channels", "rule_channel")
 
             await update_rule_embed(interaction.guild)
             await interaction.followup.send(
@@ -264,6 +254,8 @@ class RulesCommands(app_commands.Group):
                 ephemeral=True,
             )
 
+        except (ValueError, PermissionError) as exc:
+            await interaction.followup.send(str(exc), ephemeral=True)
         except Exception as e:
             _log.error(
                 f"Error setting rule channel and posting embed: {e}", exc_info=True

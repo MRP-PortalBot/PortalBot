@@ -1,3 +1,4 @@
+from utils.core_features.__guild import require_module
 # utils/realm_profiles/__rp_views.py
 
 import re
@@ -159,6 +160,8 @@ class RealmManagerPanel(View):
         self.add_item(UploadBannerModalButton(label="🎏 Banner URL"))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await require_module(interaction, "realm_profiles"):
+            return False
         expected_role_name = f"{self.realm_name} OP"
 
         if interaction.user.id != self.user.id or not has_realm_operator_role(
@@ -191,6 +194,8 @@ class ProfileSectionView(View):
         self.add_item(EditProfileSectionButton(section, label, open_modal=True))
 
     async def interaction_check(self, interaction):
+        if not await require_module(interaction, "realm_profiles"):
+            return False
         profile = guild_realm_profiles(interaction.guild).where(RealmProfile.entry_id == self.profile_id).first()
         if (interaction.user.id != self.user.id or not profile or profile.archived
                 or not has_realm_operator_role(interaction.user, profile.realm_name)):
@@ -350,6 +355,8 @@ class RealmOwnerSelectView(View):
         self.add_item(RealmOwnerUserSelect())
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await require_module(interaction, "realm_profiles"):
+            return False
         if interaction.user.id != self.user.id or not discord_administrator(interaction.guild, interaction.user):
             await interaction.response.send_message(
                 "🚫 Only the admin who opened this selector can use it.",
@@ -473,6 +480,8 @@ class RealmProfileEditModal(Modal):
             self.add_item(text_input)
 
     async def on_submit(self, interaction: discord.Interaction):
+        if not await require_module(interaction, "realm_profiles"):
+            return
         if not has_realm_operator_role(interaction.user, self.realm_name):
             await interaction.response.send_message("Realm operator permission is required.", ephemeral=True)
             return
@@ -573,6 +582,8 @@ class UploadImageModal(Modal):
         self.add_item(self.url)
 
     async def on_submit(self, interaction: discord.Interaction):
+        if not await require_module(interaction, "realm_profiles"):
+            return
         if not has_realm_operator_role(interaction.user, self.realm_name):
             await interaction.response.send_message("Realm operator permission is required.", ephemeral=True)
             return
