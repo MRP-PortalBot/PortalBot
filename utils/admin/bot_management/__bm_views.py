@@ -115,10 +115,8 @@ class GuildConfigPanel(discord.ui.View):
             if feature:
                 self.add_item(PanelButton("Reset feature branding", self.confirm_feature_reset, row=3))
         if field:
-            if section in {"General", "Branding"}:
-                self.add_item(PanelButton("Edit", self.open_modal, row=3))
-                if section == "Branding" and field != "nickname":
-                    self.add_item(PanelButton("Reset property", self.reset_property, row=3))
+            if section == "Branding" and field != "nickname":
+                self.add_item(PanelButton("Reset property", self.reset_property, row=3))
             elif section == "Channels":
                 self.add_item(ChannelPicker(self))
             elif section in {"Roles", "Permissions"}:
@@ -225,14 +223,17 @@ class GuildConfigPanel(discord.ui.View):
         await self.redraw(interaction, section, wizard=False)
 
     async def select_field(self, interaction, field):
+        if self.section in {"General", "Branding"}:
+            panel = GuildConfigPanel(
+                interaction.guild, self.actor_id, self.section, field, self.feature, self.wizard,
+            )
+            labels = GENERAL if self.section == "General" or field == "nickname" else BRAND_FIELDS
+            await interaction.response.send_modal(SettingModal(panel, labels[field], panel.current()))
+            return
         await self.redraw(interaction, field=field)
 
     async def select_feature(self, interaction, feature):
         await self.redraw(interaction, field=self.field, feature="" if feature == "guild" else feature)
-
-    async def open_modal(self, interaction):
-        labels = GENERAL if self.section == "General" or self.field == "nickname" else BRAND_FIELDS
-        await interaction.response.send_modal(SettingModal(self, labels[self.field], self.current()))
 
     async def confirm_feature_reset(self, interaction):
         confirmation = discord.ui.View(timeout=60)
