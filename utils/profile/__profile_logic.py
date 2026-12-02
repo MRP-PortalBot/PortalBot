@@ -255,7 +255,6 @@ def draw_realms_info(image, query):
     overlay = Image.new("RGBA", image.size)
     draw = ImageDraw.Draw(overlay)
     left, right = 206, image.width - 30
-    center = (left + right) / 2
     width = right - left - 32
     sections = (("Realms as OP:", query.RealmsAdmin), ("Realms as Member:", query.RealmsJoined))
 
@@ -276,14 +275,9 @@ def draw_realms_info(image, query):
         text = [(title, heading, 0)] + [
             (line, body, 24 + row * 17) for row, line in enumerate(lines or ["None listed"])
         ]
-        text_top = heading.getbbox(title)[1]
-        last_line, last_font, last_offset = text[-1]
-        text_bottom = last_offset + last_font.getbbox(last_line)[3]
-        baseline = round((top + bottom - text_top - text_bottom) / 2)
         for line, font, offset in text:
-            line_left, _, line_right, _ = font.getbbox(line)
-            line_x = round(center - (line_left + line_right) / 2)
-            draw_text_with_shadow(draw, line_x, baseline + offset, line, font)
+            line_left, line_top, _, _ = font.getbbox(line)
+            draw_text_with_shadow(draw, left + 16 - line_left, top + 8 + offset - line_top, line, font)
     image.alpha_composite(overlay)
 
 
