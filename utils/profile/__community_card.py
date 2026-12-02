@@ -351,11 +351,30 @@ def render_community_card(
             draw.line(points, fill=(134, 255, 159), width=3, joint="curve")
     accent_y = header_y + header_height - 6
     draw.line((x, accent_y, edge - 13, accent_y), fill=accent, width=2)
-    for index, key in enumerate(metadata):
-        prefix = "Level" if key == "level" else "Rank"
-        line = fitted_text(f"{prefix} {values[key][0][0]}", small_font, 104)
+    if "level" in metadata:
+        line = fitted_text(f"Level {values['level'][0][0]}", small_font, 104)
         draw_text_with_shadow(
-            draw, edge - 13 - small_font.getlength(line), header_y + 8 + index * 20, line, small_font,
+            draw, edge - 13 - small_font.getlength(line), header_y + 8, line, small_font,
+        )
+    if "rank" in metadata:
+        number = str(values["rank"][0][0])
+        label_width = small_font.getlength("Rank")
+        rank_top = header_y + (29 if "level" in metadata else 8)
+        rank_bottom = accent_y - 4
+        rank_font = title_font
+        for size in range(40, 11, -1):
+            if hasattr(title_font, "font_variant"):
+                rank_font = title_font.font_variant(size=size)
+            left_bound, top_bound, right_bound, bottom_bound = rank_font.getbbox(number)
+            if (right_bound - left_bound + label_width + 6 <= 104
+                    and bottom_bound - top_bound <= rank_bottom - rank_top):
+                break
+        number_x = edge - 13 - right_bound
+        number_y = rank_bottom - bottom_bound
+        draw_text_with_shadow(draw, number_x, number_y, number, rank_font)
+        draw_text_with_shadow(
+            draw, number_x + left_bound - label_width - 6,
+            rank_bottom - small_font.getbbox("Rank")[3], "Rank", small_font,
         )
 
     if stats_height:
