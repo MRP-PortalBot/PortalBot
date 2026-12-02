@@ -18,6 +18,7 @@ from utils.core_features.__guild import module_enabled
 from utils.database.__database import LeveledRoles, ServerScores
 from utils.database.__guild_models import CommunityCardSettings
 
+from .__profile_service import association
 from .__profile_logic import (
     BACKGROUND_IMAGE_PATH, add_rounded_corners, draw_text_with_shadow, fitted_text, load_fonts,
 )
@@ -227,7 +228,7 @@ def level_rows(member, profile, selected):
 register_community_fields("levels", {key: FIELDS[key] for key in LEVEL_FIELDS}, level_rows)
 
 
-def render_community_card(title, fields, values, *, accent, background, avatar, logo):
+def render_community_card(title, fields, values, *, accent, background, avatar, logo, gamertag=""):
     width, left, right = 767, 16, 206
     edge = width - 16
     portrait = image_asset(avatar, (144, 144)) if "avatar" in fields else None
@@ -244,11 +245,13 @@ def render_community_card(title, fields, values, *, accent, background, avatar, 
     details = [(FIELDS[key] if index == 0 else "", str(value), color)
                for key in detail_fields for index, (value, color) in enumerate(values[key])]
 
-    sidebar_height = (155 if portrait else 0) + 44 * len(membership)
+    sidebar_height = (155 if portrait else 0) + 44 * (len(membership) + bool(gamertag))
     if not sidebar_height:
         right = left
-    header_height = 114 if len(header) == 2 else 91 if header else 66
-    stats_height = (64 + (22 if next_role else 0)) if progress else (44 if xp else 0)
+    header_height = (25 + (21 if title else 0)
+                     + sum(41 if key == "nickname" else 25 for key in header))
+    header_height = max(header_height, 66 if badge else 54 if metadata else 38)
+    stats_height = 64 if progress else 44 if xp else 0
     details_y = 16 + header_height + (stats_height + 8 if stats_height else 0) + 8
     details_height = 20 + ((len(details) + 1) // 2) * 43 if details else 0
     height = max(16 + sidebar_height + 16, details_y + details_height + 16)
@@ -256,37 +259,50 @@ def render_community_card(title, fields, values, *, accent, background, avatar, 
     if image is None:
         with Image.open(BACKGROUND_IMAGE_PATH) as artwork:
             image = ImageOps.fit(artwork.convert("RGBA"), (width, height))
-    draw = ImageDraw.Draw(image)
+    overlay = Image.new("RGBA", image.size)
+    backing = ImageDraw.Draw(overlay)
     title_font, body_font, small_font, _ = load_fonts()
-    panel = (33, 18, 43, 255)
-    secondary = (49, 24, 59, 255)
+    panel = (19, 9, 25, 128)
+    secondary = (25, 12, 32, 128)
     muted = (228, 212, 229)
     white = (255, 255, 255)
+    # The default artwork's obsidian strip is 196 pixels wide.
+    sidebar_left, sidebar_right = 10, 186
 
     if sidebar_height:
-        draw.rounded_rectangle((left, 16, right - 9, height - 16), radius=20, fill=panel)
+        backing.rounded_rectangle((sidebar_left, 16, sidebar_right, height - 16), radius=20, fill=panel)
+    backing.rounded_rectangle((right, 16, edge, 16 + header_height), radius=18, fill=panel)
+    stats_y = 16 + header_height + 8
+    if stats_height:
+        backing.rounded_rectangle((right, stats_y, edge, stats_y + stats_height), radius=17, fill=secondary)
+    if details:
+        backing.rounded_rectangle((right, details_y, edge, details_y + details_height), radius=18, fill=panel)
+    image.alpha_composite(overlay)
+    draw = ImageDraw.Draw(image)
+
+    if sidebar_height:
         y = 25
         if portrait:
             mask = Image.new("L", portrait.size)
             ImageDraw.Draw(mask).ellipse((0, 0, 143, 143), fill=255)
-            image.paste(portrait, (left + 18, y), mask)
+            avatar_x = (sidebar_left + sidebar_right - portrait.width) // 2
+            image.paste(portrait, (avatar_x, y), mask)
             y += 155
-        for key in membership:
-            draw.text((left + 13, y), FIELDS[key], font=small_font, fill=muted)
-            value = fitted_text(str(values[key][0][0]), body_font, right - left - 37)
-            draw_text_with_shadow(draw, left + 13, y + 18, value, body_font)
+        fields_on_left = [("Xbox Gamertag", gamertag)] if gamertag else []
+        fields_on_left.extend((FIELDS[key], str(values[key][0][0])) for key in membership)
+        for label, value in fields_on_left:
+            draw_text_with_shadow(draw, sidebar_left + 13, y, label, small_font)
+            value = fitted_text(value, body_font, sidebar_right - sidebar_left - 26)
+            draw_text_with_shadow(draw, sidebar_left + 13, y + 18, value, body_font)
             y += 44
 
-    draw.rounded_rectangle((right, 16, edge, 16 + header_height), radius=18, fill=panel)
     x = right + 13
     y = 24
-    logo_y = 66 if metadata and header_height >= 100 else 22
-    reserve_logo_column = badge is not None and logo_y == 22
-    reserved = (118 if metadata else 0) + (58 if reserve_logo_column else 0)
+    reserved = (118 if metadata else 0) + (58 if badge else 0)
     text_width = edge - x - 13 - reserved
-    card_title = fitted_text(title, small_font, text_width)
-    draw.text((x, y), card_title, font=small_font, fill=muted)
-    y += 21
+    if title:
+        draw_text_with_shadow(draw, x, y, fitted_text(title, small_font, text_width), small_font)
+        y += 21
     for key in header:
         font = title_font if key == "nickname" else body_font
         line = fitted_text(str(values[key][0][0]), font, text_width)
@@ -297,14 +313,13 @@ def render_community_card(title, fields, values, *, accent, background, avatar, 
         for index, key in enumerate(metadata):
             prefix = "Level" if key == "level" else "Rank"
             line = fitted_text(f"{prefix} {values[key][0][0]}", small_font, 104)
-            draw.text((edge - 13 - small_font.getlength(line), 24 + index * 20), line, font=small_font, fill=white)
+            draw_text_with_shadow(draw, edge - 13 - small_font.getlength(line), 24 + index * 20, line, small_font)
     if badge:
-        logo_x = edge - 57 if not metadata or logo_y == 66 else edge - 175
-        image.paste(badge, (logo_x, logo_y), badge)
+        logo_x = edge - 175 if metadata else edge - 57
+        image.paste(badge, (logo_x, 22), badge)
 
     if stats_height:
-        y = 16 + header_height + 8
-        draw.rounded_rectangle((right, y, edge, y + stats_height), radius=17, fill=secondary)
+        y = stats_y
         if progress:
             bar = (x, y + 9, edge - 13, y + 35)
             draw.rounded_rectangle(bar, radius=13, fill=(14, 11, 17))
@@ -318,21 +333,31 @@ def render_community_card(title, fields, values, *, accent, background, avatar, 
             draw.rounded_rectangle((score_x - 7, y + 11, score_x + score_width + 7, y + 33),
                                    radius=6, fill=(20, 13, 23))
             draw_text_with_shadow(draw, score_x, y + 10, score, body_font)
-            draw.text((x, y + 40), "Server Score" if xp else "XP Progress", font=small_font, fill=muted)
+            caption = "Server Score" if xp else "XP Progress"
+            draw_text_with_shadow(draw, x, y + 40, caption, small_font)
+            caption_end = x + small_font.getlength(caption)
+            if xp:
+                arrow_x = round(caption_end) + 5
+                points = [(arrow_x, y + 51), (arrow_x + 5, y + 51), (arrow_x + 8, y + 47),
+                          (arrow_x + 8, y + 43)]
+                tip = [(arrow_x + 5, y + 46), (arrow_x + 8, y + 43), (arrow_x + 11, y + 46)]
+                draw.line(points, fill=white, width=2)
+                draw.line(tip, fill=white, width=2)
+                caption_end += 16
             if next_role:
-                label = fitted_text(f"Next Role: {next_role}", small_font, edge - x - 25)
-                draw.text((x, y + 61), label, font=small_font, fill=white)
+                label = fitted_text(f"Next Role: {next_role}", small_font, edge - caption_end - 28)
+                label_x = edge - 13 - small_font.getlength(label)
+                draw_text_with_shadow(draw, label_x, y + 40, label, small_font)
         else:
             draw_text_with_shadow(draw, x, y + 10, str(xp), body_font)
 
     if details:
-        draw.rounded_rectangle((right, details_y, edge, details_y + details_height), radius=18, fill=panel)
         cell_width = (edge - right - 26) // 2
         for index, (label, value, color) in enumerate(details):
             col_x = x + (index % 2) * cell_width
             row_y = details_y + 10 + (index // 2) * 43
             if label:
-                draw.text((col_x, row_y), label, font=small_font, fill=muted)
+                draw_text_with_shadow(draw, col_x, row_y, label, small_font)
             if color:
                 draw.rounded_rectangle((col_x, row_y + 20, col_x + 6, row_y + 35), radius=2, fill=color)
                 col_x += 12
@@ -341,7 +366,9 @@ def render_community_card(title, fields, values, *, accent, background, avatar, 
     output = io.BytesIO()
     add_rounded_corners(image, 25).save(output, format="PNG")
     output.seek(0)
-    description = [title]
+    description = [title or "Community Profile"]
+    if gamertag:
+        description.append(f"Xbox gamertag: {gamertag}")
     for key in fields:
         if values.get(key):
             text = (f"{progress.fraction:.0%}" if key == "progress" and not xp else
@@ -363,7 +390,8 @@ async def generate_community_card(member, profile):
     background = settings.background or branding.get("banner")
     logo = settings.logo or branding.get("thumbnail") or branding.get("author_icon")
     accent = settings.accent if settings.accent is not None else branding.get("color", 0x77CBAC)
-    title = settings.title or branding.get("author_name") or "Community Profile"
+    title = settings.title
+    gamertag, _ = association(profile.player)
     async with httpx.AsyncClient(timeout=4, trust_env=False, follow_redirects=False) as client:
         avatar_data, logo_data, art_data = await asyncio.gather(
             read_asset(member.display_avatar if "avatar" in fields else None),
@@ -377,5 +405,5 @@ async def generate_community_card(member, profile):
         art_data = ARTWORK[background].read_bytes()
     return render_community_card(
         title, fields, values, accent=((accent >> 16) & 255, (accent >> 8) & 255, accent & 255),
-        background=art_data, avatar=avatar_data, logo=logo_data,
+        background=art_data, avatar=avatar_data, logo=logo_data, gamertag=gamertag[:64],
     )
