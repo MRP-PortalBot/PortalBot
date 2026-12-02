@@ -254,15 +254,15 @@ def draw_realms_info(image, query):
     _, heading, body, _ = load_fonts()
     overlay = Image.new("RGBA", image.size)
     draw = ImageDraw.Draw(overlay)
-    x = PADDING + AVATAR_SIZE + TEXT_EXTRA_PADDING
-    right = image.width - PADDING
-    width = right - x - 19
+    left, right = 206, image.width - 30
+    center = (left + right) / 2
+    width = right - left - 32
     sections = (("Realms as OP:", query.RealmsAdmin), ("Realms as Member:", query.RealmsJoined))
 
     for index, (title, stored) in enumerate(sections):
         top = 107 + index * 111
-        draw.rounded_rectangle((x - 8, top, right, top + 104), radius=15, fill=(0, 0, 0, 88))
-        draw_text_with_shadow(draw, x + 3, top + 7, title, heading)
+        bottom = top + 104
+        draw.rounded_rectangle((left, top, right, bottom), radius=15, fill=(0, 0, 0, 88))
         names = [name.strip() for name in (stored or "").split(",") if name.strip() and name.strip() != "None"]
         lines = []
         for name in names:
@@ -273,8 +273,17 @@ def draw_realms_info(image, query):
                 lines.append(label)
         if len(lines) > 4:
             lines = [*lines[:3], "More in the card description"]
-        for row, line in enumerate(lines or ["None listed"]):
-            draw_text_with_shadow(draw, x + 3, top + 30 + row * 17, line, body)
+        text = [(title, heading, 0)] + [
+            (line, body, 24 + row * 17) for row, line in enumerate(lines or ["None listed"])
+        ]
+        text_top = heading.getbbox(title)[1]
+        last_line, last_font, last_offset = text[-1]
+        text_bottom = last_offset + last_font.getbbox(last_line)[3]
+        baseline = round((top + bottom - text_top - text_bottom) / 2)
+        for line, font, offset in text:
+            line_left, _, line_right, _ = font.getbbox(line)
+            line_x = round(center - (line_left + line_right) / 2)
+            draw_text_with_shadow(draw, line_x, baseline + offset, line, font)
     image.alpha_composite(overlay)
 
 
