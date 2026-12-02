@@ -58,4 +58,16 @@ class GuildConfigAudit(BaseModel):
     created_at = DateTimeField(default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
 
 
+class CommunityCardSettings(BaseModel):
+    guild_id = CharField(20, primary_key=True)
+    inherit_branding = BooleanField(default=True)
+    title = CharField(64, null=True)
+    accent = IntegerField(null=True)
+    background = TextField(null=True)
+    logo = TextField(null=True)
+    visible = TextField(default="[]")
+    ordering = TextField(default="[]")
+    roles = TextField(default="[]")
+
+
 PHASE2_MODELS = (GuildPreferences, GuildBranding, GuildModule, GuildRoleGrant, GuildConfigAudit)

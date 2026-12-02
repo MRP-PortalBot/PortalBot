@@ -19,6 +19,7 @@ from utils.database.__profile_models import GuildProfile, MinecraftConflict, Min
 from . import __profile_service as service
 from . import __xbox_verification as xbox
 from .__profile_logic import generate_profile_card, render_section_card
+from .__community_card import generate_community_card
 from .__profile_views import open_realm_selection_panel
 
 VERIFICATION_SESSIONS = {}
@@ -83,10 +84,11 @@ def section_details(player, profile, section):
 
 async def show_profile_card(interaction, member, *, panel=False, section="Overview"):
     await interaction.response.defer(ephemeral=True, thinking=not panel)
-    player, profile = service.refresh_member(member)
     if section == "Overview":
-        file = await generate_profile_card(member, player, profile, own=member.id == interaction.user.id)
+        player = service.refresh_identity(member)
+        file = await generate_profile_card(member, player, own=member.id == interaction.user.id)
     else:
+        player, profile = service.refresh_member(member)
         name = profile.nickname or player.DiscordName
         accent = resolve_branding(interaction.guild_id, "profile").get("color")
         file = render_section_card(section, name, section_details(player, profile, section), accent=accent)
@@ -124,6 +126,36 @@ class ProfileEdit(discord.ui.Modal):
             if result == "Unverified gamertag saved.":
                 await cancel_verification(self.actor_id)
         await interaction.response.send_message(result, ephemeral=True)
+
+
+class ConsoleProfileEdit(discord.ui.Modal, title="Edit console IDs"):
+    def __init__(self, interaction, player):
+        super().__init__(timeout=300)
+        self.actor_id = interaction.user.id
+        self.guild_id = interaction.guild_id
+        self.player = player
+        self.entries = {}
+        for key, label in (("Playstation", "PlayStation ID"), ("Switch", "Nintendo Switch name"),
+                           ("SwitchNNID", "Nintendo Switch friend code")):
+            current = getattr(player, key)
+            entry = discord.ui.TextInput(
+                label=label, max_length=100, required=False,
+                default=current[:100] if current and current != "None" else "",
+            )
+            self.entries[key] = entry
+            self.add_item(entry)
+
+    async def on_submit(self, interaction):
+        if not await guard(interaction, actor_id=self.actor_id, guild_id=self.guild_id):
+            return
+        updates = {key: item.value.strip() for key, item in self.entries.items()}
+        if any(value and not value.isprintable() for value in updates.values()):
+            await interaction.response.send_message("Use single-line console IDs.", ephemeral=True)
+            return
+        PortalbotProfile.update(**{key: value or "None" for key, value in updates.items()}).where(
+            PortalbotProfile.entryid == self.player.entryid
+        ).execute()
+        await interaction.response.send_message("Console IDs saved.", ephemeral=True)
 
 
 class ConfirmProfileAction(discord.ui.View):
@@ -287,6 +319,7 @@ class ProfilePanel(discord.ui.View):
         if section != "Minecraft":
             self.remove_item(self.edit)
             self.remove_item(self.unlink)
+            self.remove_item(self.consoles)
         if section != "Minecraft" or not xbox.enabled():
             self.remove_item(self.verify)
 
@@ -306,6 +339,11 @@ class ProfilePanel(discord.ui.View):
             )
             return
         await interaction.response.send_modal(ProfileEdit(interaction, player, profile))
+
+    @discord.ui.button(label="Edit console IDs")
+    async def consoles(self, interaction, button):
+        player = service.refresh_identity(interaction.user)
+        await interaction.response.send_modal(ConsoleProfileEdit(interaction, player))
 
     @discord.ui.button(label="Verify Minecraft Account", style=discord.ButtonStyle.primary)
     async def verify(self, interaction, button):
@@ -352,15 +390,46 @@ class ProfileCommands(commands.GroupCog, name="profile"):
     def __init__(self, bot):
         self.bot = bot
 
-    @app_commands.command(name="me", description="Open your player profile")
+    @app_commands.command(name="me", description="Open personal profile management")
     async def me(self, interaction: discord.Interaction):
         if await guard(interaction):
             await show_profile_card(interaction, interaction.user, panel=True)
 
+    @app_commands.command(name="manage", description="Manage your personal information and Minecraft account")
+    async def manage(self, interaction: discord.Interaction):
+        if await guard(interaction):
+            await show_profile_card(interaction, interaction.user, panel=True)
+
+    @app_commands.command(name="global", description="Show a Minecraft Realm Portal profile card")
+    async def global_card(self, interaction: discord.Interaction, member: discord.Member = None):
+        await self.show_member_card(interaction, member, "Global")
+
+    @app_commands.command(name="community", description="Show a profile card for this community")
+    async def community_card(self, interaction: discord.Interaction, member: discord.Member = None):
+        await self.show_member_card(interaction, member, "Community")
+
+    @app_commands.command(name="member", description="Show a member's permitted profile information")
+    async def member_card(
+        self, interaction: discord.Interaction, member: discord.Member,
+        card: Literal["Community", "Global"] = "Community",
+    ):
+        await self.show_member_card(interaction, member, card)
+
+    async def show_member_card(self, interaction, member, card):
+        member = member or interaction.user
+        if not await guard(interaction) or not await self.member_target(interaction, member):
+            return
+        if card == "Global":
+            await show_profile_card(interaction, member)
+            return
+        await interaction.response.defer(ephemeral=True)
+        _, profile = service.refresh_member(member)
+        file = await generate_community_card(member, profile)
+        await interaction.edit_original_response(attachments=[file])
+
     @app_commands.command(name="view", description="View a member's basic player profile")
     async def view(self, interaction: discord.Interaction, member: discord.Member = None):
-        if await guard(interaction) and await self.member_target(interaction, member or interaction.user):
-            await show_profile_card(interaction, member or interaction.user)
+        await self.show_member_card(interaction, member, "Global")
 
     async def member_target(self, interaction, member):
         if guild_member(interaction.guild, member) and not member.bot:

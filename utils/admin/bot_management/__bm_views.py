@@ -7,6 +7,10 @@ from utils.core_features.__branding import BRAND_FIELDS, brand_embed, resolve_br
 from utils.core_features.__guild import DELEGABLE_MODULES, MODULES, guild_administrator, guild_config, module_available, module_enabled
 from utils.database.__guild_models import GuildBranding, GuildRoleGrant
 from utils.helpers.__logging_module import get_log
+from utils.profile.__community_card import (
+    ARTWORK, CARD_OPTIONS, FIELDS, card_settings, generate_community_card, normalize_setting,
+)
+from utils.profile.__profile_service import refresh_member
 
 from .__guild_settings import (
     CHANNELS, FUTURE, GENERAL, ROLES, channel_value, normalize_brand, normalize_general,
@@ -14,7 +18,7 @@ from .__guild_settings import (
 )
 
 _log = get_log(__name__)
-SECTIONS = ("Overview", "General", "Branding", "Permissions", "Channels", "Roles", "Modules", "Integrations")
+SECTIONS = ("Overview", "General", "Branding", "Permissions", "Channels", "Roles", "Modules", "Community Profiles", "Integrations")
 WIZARD = ("General", "Roles", "Branding", "Modules", "Channels", "Overview")
 STAGES = ("Community identity", "Administrator role", "Branding", "Optional modules", "Assignments", "Review")
 
@@ -52,7 +56,9 @@ class SettingModal(discord.ui.Modal):
             return
         try:
             field = self.panel.field
-            normalizer = normalize_brand if self.panel.section == "Branding" else normalize_general
+            normalizer = {
+                "Branding": normalize_brand, "Community Profiles": normalize_setting,
+            }.get(self.panel.section, normalize_general)
             value = normalizer(field, self.value.value)
         except ValueError as exc:
             await interaction.response.send_message(str(exc), ephemeral=True)
@@ -79,13 +85,35 @@ class ChannelPicker(discord.ui.ChannelSelect):
 class RolePicker(discord.ui.RoleSelect):
     def __init__(self, panel):
         self.panel = panel
-        super().__init__(row=2, placeholder="Select guild roles", min_values=0,
-                         max_values=25 if panel.section == "Permissions" else 1)
+        community = panel.section == "Community Profiles"
+        defaults = []
+        if community:
+            defaults = [role for role_id in json.loads(panel.current())
+                        if (role := panel.guild.get_role(int(role_id))) is not None]
+        super().__init__(
+            row=2, placeholder="Select guild roles", min_values=0,
+            max_values=25 if community or panel.section == "Permissions" else 1,
+            default_values=defaults,
+        )
 
     async def callback(self, interaction):
         ids = [str(role.id) for role in self.values]
-        value = json.dumps(sorted(ids)) if self.panel.section == "Permissions" else (ids[0] if ids else None)
+        value = json.dumps(sorted(ids)) if self.panel.section in {"Permissions", "Community Profiles"} else (ids[0] if ids else None)
         await self.panel.save(interaction, value)
+
+
+class CommunityFieldsPicker(discord.ui.Select):
+    def __init__(self, panel):
+        self.panel = panel
+        selected = set(json.loads(panel.current()))
+        super().__init__(
+            row=2, placeholder="Choose visible fields", min_values=0, max_values=len(FIELDS),
+            options=[discord.SelectOption(label=label, value=key, default=key in selected)
+                     for key, label in FIELDS.items()],
+        )
+
+    async def callback(self, interaction):
+        await self.panel.save(interaction, normalize_setting("visible", self.values))
 
 
 class GuildConfigPanel(discord.ui.View):
@@ -105,7 +133,7 @@ class GuildConfigPanel(discord.ui.View):
             "General": GENERAL, "Branding": {**BRAND_FIELDS, "nickname": "Bot nickname (guild-wide)"},
             "Channels": CHANNELS, "Roles": ROLES,
             "Permissions": {key: label for key, label in MODULES.items() if key in DELEGABLE_MODULES and module_available(guild.id, key)},
-            "Modules": MODULES,
+            "Modules": MODULES, "Community Profiles": CARD_OPTIONS,
         }
         if section in fields:
             settings_row = 2 if section == "Branding" else 1
@@ -117,6 +145,12 @@ class GuildConfigPanel(discord.ui.View):
             ))
             if feature:
                 self.add_item(PanelButton("Reset feature branding", self.confirm_feature_reset, row=3))
+        if section == "Community Profiles":
+            self.add_item(PanelButton("Preview community card", self.preview_community_card, row=3))
+            if field == "visible":
+                self.add_item(CommunityFieldsPicker(self))
+            elif field == "roles":
+                self.add_item(RolePicker(self))
         if field:
             if section == "Branding" and field != "nickname":
                 self.add_item(PanelButton("Reset property", self.reset_property, row=3))
@@ -158,6 +192,15 @@ class GuildConfigPanel(discord.ui.View):
             )
             value = getattr(row, self.field, None)
             return f"#{value:06X}" if self.field == "color" and value is not None else value
+        if self.section == "Community Profiles":
+            value = getattr(card_settings(self.guild.id), self.field)
+            if self.field == "inherit_branding":
+                return "yes" if value else "no"
+            if self.field == "accent" and value is not None:
+                return f"#{value:06X}"
+            if self.field == "ordering":
+                return ", ".join(json.loads(value))
+            return value
         if self.section in {"Channels", "Roles"}:
             return channel_value(self.guild, self.config, self.field)
         if self.section == "Permissions":
@@ -194,6 +237,12 @@ class GuildConfigPanel(discord.ui.View):
             embed.add_field(name="Custom settings", value=", ".join(BRAND_FIELDS[k] for k in resolved) or "None", inline=False)
         elif self.section == "Integrations":
             embed.add_field(name="Unavailable", value="\n".join(FUTURE), inline=False)
+        elif self.section == "Community Profiles":
+            embed.description = (
+                f"Artwork presets: {', '.join(ARTWORK)}. You can also use Discord CDN image links. "
+                "Set field order with comma-separated keys. Unlisted fields follow in their default order."
+            )
+            embed.add_field(name="Field keys", value=", ".join(FIELDS), inline=False)
         elif self.section == "Channels":
             lines = []
             for field, label in CHANNELS.items():
@@ -226,17 +275,30 @@ class GuildConfigPanel(discord.ui.View):
         await self.redraw(interaction, section, wizard=False)
 
     async def select_field(self, interaction, field):
-        if self.section in {"General", "Branding"}:
+        if self.section in {"General", "Branding"} or (
+            self.section == "Community Profiles" and field not in {"roles", "visible"}
+        ):
             panel = GuildConfigPanel(
                 interaction.guild, self.actor_id, self.section, field, self.feature, self.wizard,
             )
-            labels = GENERAL if self.section == "General" or field == "nickname" else BRAND_FIELDS
+            labels = {"Branding": BRAND_FIELDS, "Community Profiles": CARD_OPTIONS}.get(self.section, GENERAL)
+            if field == "nickname":
+                labels = GENERAL
             await interaction.response.send_modal(SettingModal(panel, labels[field], panel.current()))
             return
         await self.redraw(interaction, field=field)
 
     async def select_feature(self, interaction, feature):
         await self.redraw(interaction, field=self.field, feature="" if feature == "guild" else feature)
+
+    async def preview_community_card(self, interaction):
+        if not module_enabled(interaction.guild_id, "profile"):
+            await interaction.response.send_message("Enable Player profiles to preview the card.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        _, profile = refresh_member(interaction.user)
+        card = await generate_community_card(interaction.user, profile)
+        await interaction.edit_original_response(attachments=[card])
 
     async def confirm_feature_reset(self, interaction):
         confirmation = discord.ui.View(timeout=60)

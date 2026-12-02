@@ -12,9 +12,10 @@ from utils.core_features.__guild import (
 )
 from utils.database.__database import BotData, BuildConfig, db
 from utils.database.__guild_models import (
-    GuildBranding, GuildConfigAudit, GuildModule, GuildPreferences, GuildRoleGrant,
+    CommunityCardSettings, GuildBranding, GuildConfigAudit, GuildModule, GuildPreferences, GuildRoleGrant,
 )
 from utils.helpers.__logging_module import get_log
+from utils.profile.__community_card import CARD_OPTIONS, DEFAULTS, safe_role
 
 _log = get_log(__name__)
 
@@ -197,6 +198,8 @@ def audit_value(category, field, value):
     # Freeform content can contain pasted credentials. Persist its change, never its text.
     if category == "branding" and field.rsplit(".", 1)[-1] != "color":
         return "[configured]" if value else "[empty]"
+    if category == "community profiles" and field in {"title", "background", "logo"}:
+        return "[configured]" if value else "[empty]"
     if category == "general" and field not in {"timezone", "cooldown_time", "points_per_message", "enable_weekly_audit"}:
         return "[configured]" if value else "[empty]"
     if category == "permissions" or field == "blocked_channels":
@@ -242,6 +245,12 @@ def write_setting(guild, config, category, field, value, feature):
             row = config
     elif category == "branding" and field in BRAND_FIELDS and (not feature or feature in {*MODULES, "utility"}):
         row, _ = GuildBranding.get_or_create(guild_id=gid, feature=feature)
+    elif category == "community profiles" and field in CARD_OPTIONS:
+        if field == "roles" and any(
+            not safe_role(guild, guild.get_role(int(role_id))) for role_id in json.loads(value)
+        ):
+            raise ValueError("Select regular roles belonging to this server. Administrative and managed roles are excluded.")
+        row, _ = CommunityCardSettings.get_or_create(guild_id=gid, defaults=DEFAULTS)
     elif category == "channels" and field in CHANNELS:
         if field == "audit_channel":
             row, _ = GuildPreferences.get_or_create(

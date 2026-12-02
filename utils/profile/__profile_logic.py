@@ -13,7 +13,8 @@ from utils.core_features.__common import (
     ensure_profile_exists,
 )
 from .__profile_service import association
-from utils.core_features.__guild import legacy_realm_guild, module_enabled
+from utils.core_features.__guild import legacy_realm_guild
+from utils.realm_profiles.__rp_logic import guild_realm_profiles
 from utils.core_features.__branding import brand_embed
 
 DATA = Path(__file__).resolve().parents[2] / "data"
@@ -38,19 +39,15 @@ SHADOW_OFFSET = 2
 # ───────────────────────── IMAGE PROFILE ─────────────────────────
 
 
-async def generate_profile_card(member, player, guild_profile, *, own):
+async def generate_profile_card(member, player, *, own):
     """Render the original card with only the data visible to this viewer."""
     try:
         async with asyncio.timeout(3):
-            avatar = await member.display_avatar.read()
+            avatar = await (member.avatar or member.default_avatar).read()
     except (discord.HTTPException, TimeoutError, OSError):
         avatar = None
 
     tag, verified = association(player)
-    level_stats = None
-    guild_id = guild_profile.guild_id
-    if own and module_enabled(guild_id, "levels"):
-        level_stats = fetch_profile_stats(member, guild_id)
     consoles = SimpleNamespace(
         XBOX=tag[:64],
         xbox_verified=verified,
@@ -58,17 +55,34 @@ async def generate_profile_card(member, player, guild_profile, *, own):
         Switch=player.Switch if own else "",
         SwitchNNID=player.SwitchNNID if own else "",
     )
-    realm_profile = player if own and legacy_realm_guild(guild_id) else None
-    card = render_profile_card(
-        guild_profile.nickname or player.DiscordName, avatar, consoles, level_stats, realm_profile,
-    )
+    realm_profile = None
+    if own and legacy_realm_guild(member.guild.id):
+        entries = list(guild_realm_profiles(member.guild))
+        local_names = {entry.realm_name for entry in entries}
+
+        def visible_realms(legacy):
+            return ", ".join(name.strip() for name in legacy.split(",") if name.strip() in local_names)
+
+        realm_profile = SimpleNamespace(
+            RealmsJoined=visible_realms(player.RealmsJoined or ""),
+            RealmsAdmin=visible_realms(player.RealmsAdmin or ""),
+        )
+    card = render_profile_card(player.DiscordName, avatar, consoles, None, realm_profile)
     identities = [f"Discord display name: {player.DiscordName}"]
-    if guild_profile.nickname:
-        identities.append(f"Server nickname: {guild_profile.nickname}")
     identities.append(f"Minecraft: {consoles.XBOX or 'Unlinked'}")
     if consoles.XBOX and verified:
         identities.append("Xbox account verified")
-    card.description = "\n".join(identities)
+    if own:
+        for label, value in (("PlayStation", player.Playstation), ("Nintendo Switch", player.Switch),
+                             ("Timezone", player.Timezone)):
+            if value and value != "None":
+                identities.append(f"{label}: {value}")
+        if realm_profile:
+            if realm_profile.RealmsJoined:
+                identities.append(f"Realm member: {realm_profile.RealmsJoined}")
+            if realm_profile.RealmsAdmin:
+                identities.append(f"Realm operator: {realm_profile.RealmsAdmin}")
+    card.description = "\n".join(identities)[:1024]
     return card
 
 
@@ -136,6 +150,8 @@ def render_profile_card(name, avatar, consoles, level_stats, realm_profile):
         x = PADDING + AVATAR_SIZE + TEXT_EXTRA_PADDING
         name = fitted_text(name, font, image.width - x - PADDING)
         draw_text_with_shadow(draw, x, PADDING, name, font)
+        _, small_font, _, _ = load_fonts()
+        draw_text_with_shadow(draw, x, PADDING + 54, "Minecraft Realm Portal", small_font)
     else:
         score, role, rank = level_stats
         level, progress, next_score = calculate_level(score)
