@@ -230,7 +230,7 @@ register_community_fields("levels", {key: FIELDS[key] for key in LEVEL_FIELDS}, 
 
 def render_community_card(title, fields, values, *, accent, background, avatar, logo, gamertag=""):
     width, left, right = 767, 16, 206
-    edge = width - 16
+    edge = width - 30  # Leave the default portal's dark right border exposed.
     portrait = image_asset(avatar, (144, 144)) if "avatar" in fields else None
     badge = image_asset(logo, (44, 44)) if "logo" in fields else None
     header = [key for key in fields if key in {"nickname", "community"} and values.get(key)]
