@@ -20,9 +20,9 @@ STAGES = ("Community identity", "Administrator role", "Branding", "Optional modu
 
 
 class PanelSelect(discord.ui.Select):
-    def __init__(self, panel, choices, placeholder, callback, *, row=0):
+    def __init__(self, panel, choices, placeholder, callback, *, row=0, selected=None):
         super().__init__(row=row, placeholder=placeholder, options=[
-            discord.SelectOption(label=label, value=value) for value, label in choices
+            discord.SelectOption(label=label, value=value, default=value == selected) for value, label in choices
         ])
         self.action = callback
 
@@ -112,7 +112,9 @@ class GuildConfigPanel(discord.ui.View):
             self.add_item(PanelSelect(self, fields[section].items(), "Select a setting", self.select_field, row=settings_row))
         if section == "Branding":
             choices = [("guild", "Guild defaults"), ("utility", "Utility"), *MODULES.items()]
-            self.add_item(PanelSelect(self, choices, "Apply branding to", self.select_feature, row=1))
+            self.add_item(PanelSelect(
+                self, choices, "Apply branding to", self.select_feature, row=1, selected=self.feature or "guild",
+            ))
             if feature:
                 self.add_item(PanelButton("Reset feature branding", self.confirm_feature_reset, row=3))
         if field:
