@@ -3,6 +3,7 @@ import asyncio
 import io
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -14,10 +15,12 @@ from PIL import Image, ImageDraw, ImageOps
 from utils.core_features.__branding import resolve_branding
 from utils.core_features.__common import calculate_level, get_user_rank
 from utils.core_features.__guild import module_enabled
-from utils.database.__database import ServerScores
+from utils.database.__database import LeveledRoles, ServerScores
 from utils.database.__guild_models import CommunityCardSettings
 
-from .__profile_logic import BACKGROUND_IMAGE_PATH, add_rounded_corners, fitted_text, load_fonts
+from .__profile_logic import (
+    BACKGROUND_IMAGE_PATH, add_rounded_corners, draw_text_with_shadow, fitted_text, load_fonts,
+)
 
 
 FIELDS = {
@@ -168,7 +171,9 @@ def community_rows(member, profile, fields, role_ids):
         if selected and module_enabled(guild.id, module):
             supplied = provider(member, profile, selected)
             values.update({key: supplied[key] for key in selected if key in supplied})
-    return {key: values[key] for key in fields if values.get(key)}
+            if module == "levels" and "next_role" in supplied:
+                values["next_role"] = supplied["next_role"]
+    return {key: values[key] for key in (*fields, "next_role") if values.get(key)}
 
 
 def register_community_fields(module, labels, provider):
@@ -177,6 +182,16 @@ def register_community_fields(module, labels, provider):
         raise ValueError(f"Community fields already registered for {module}.")
     FIELDS.update(labels)
     FIELD_PROVIDERS[module] = (tuple(labels), provider)
+
+
+@dataclass(frozen=True)
+class XPProgress:
+    score: int
+    target: int
+    fraction: float
+
+    def __str__(self):
+        return f"{self.score:,} / {self.target:,} XP · {self.fraction:.0%}"
 
 
 def level_rows(member, profile, selected):
@@ -190,12 +205,22 @@ def level_rows(member, profile, selected):
     result = {
         "level": [(f"{level:,}", None)],
         "xp": [(f"{score.Score:,} XP", None)],
-        "progress": [(f"{score.Score:,} / {next_score:,} XP · {fraction:.0%}", None)],
+        "progress": [(XPProgress(score.Score, next_score, fraction), None)],
     }
     if "rank" in selected:
         rank = get_user_rank(guild_id, member.id)
         if rank is not None:
             result["rank"] = [(f"#{rank:,}", None)]
+    if "progress" in selected:
+        next_roles = LeveledRoles.select().where(
+            (LeveledRoles.ServerID == guild_id) & (LeveledRoles.LevelThreshold > level)
+        ).order_by(LeveledRoles.LevelThreshold, LeveledRoles.id)
+        for entry in next_roles:
+            role_id = str(entry.RoleID)
+            role = member.guild.get_role(int(role_id)) if role_id.isdecimal() else None
+            if role is not None:
+                result["next_role"] = [(role.name, None)]
+                break
     return result
 
 
@@ -203,56 +228,128 @@ register_community_fields("levels", {key: FIELDS[key] for key in LEVEL_FIELDS}, 
 
 
 def render_community_card(title, fields, values, *, accent, background, avatar, logo):
-    width = 767
-    columns = []
-    icons = {"avatar": image_asset(avatar, (64, 64)), "logo": image_asset(logo, (64, 64))}
-    for key in fields:
-        if icon := icons.get(key):
-            columns.append((FIELDS[key], "", None, icon))
-        else:
-            columns.extend(
-                (FIELDS[key] if index == 0 else "", value, color, None)
-                for index, (value, color) in enumerate(values.get(key, ()))
-            )
-    pairs = [columns[i:i + 2] for i in range(0, len(columns), 2)]
-    row_heights = [91 if any(item[3] is not None for item in pair) else 56 for pair in pairs]
-    height = max(130, 104 + sum(row_heights))
+    width, left, right = 767, 16, 206
+    edge = width - 16
+    portrait = image_asset(avatar, (144, 144)) if "avatar" in fields else None
+    badge = image_asset(logo, (44, 44)) if "logo" in fields else None
+    header = [key for key in fields if key in {"nickname", "community"} and values.get(key)]
+    membership = [key for key in fields if key in {"joined", "status"} and values.get(key)]
+    metadata = [key for key in fields if key in {"level", "rank"} and values.get(key)]
+    progress = values["progress"][0][0] if values.get("progress") else None
+    next_role = values["next_role"][0][0] if progress and values.get("next_role") else None
+    xp = values["xp"][0][0] if values.get("xp") else None
+    detail_fields = [key for key in fields if key not in {
+        "avatar", "logo", "nickname", "community", "joined", "status", *LEVEL_FIELDS,
+    } and values.get(key)]
+    details = [(FIELDS[key] if index == 0 else "", str(value), color)
+               for key in detail_fields for index, (value, color) in enumerate(values[key])]
+
+    sidebar_height = (155 if portrait else 0) + 44 * len(membership)
+    if not sidebar_height:
+        right = left
+    header_height = 114 if len(header) == 2 else 91 if header else 66
+    stats_height = (64 + (22 if next_role else 0)) if progress else (44 if xp else 0)
+    details_y = 16 + header_height + (stats_height + 8 if stats_height else 0) + 8
+    details_height = 20 + ((len(details) + 1) // 2) * 43 if details else 0
+    height = max(16 + sidebar_height + 16, details_y + details_height + 16)
     image = image_asset(background, (width, height))
     if image is None:
         with Image.open(BACKGROUND_IMAGE_PATH) as artwork:
             image = ImageOps.fit(artwork.convert("RGBA"), (width, height))
-    shade = Image.new("RGBA", image.size)
-    draw = ImageDraw.Draw(shade)
-    draw.rounded_rectangle((15, 15, width - 15, height - 15), radius=19, fill=(15, 21, 30, 206))
-    image.alpha_composite(shade)
     draw = ImageDraw.Draw(image)
-    header_font, body_font, label_font, _ = load_fonts()
-    draw.text((31, 29), fitted_text(title, header_font, width - 64), font=header_font, fill="white")
-    draw.line((30, 71, width - 30, 71), fill=accent, width=3)
-    y = 83
-    for pair, row_height in zip(pairs, row_heights, strict=True):
-        for index, (label, value, color, icon) in enumerate(pair):
-            x = 31 + index * 354
+    title_font, body_font, small_font, _ = load_fonts()
+    panel = (33, 18, 43, 255)
+    secondary = (49, 24, 59, 255)
+    muted = (228, 212, 229)
+    white = (255, 255, 255)
+
+    if sidebar_height:
+        draw.rounded_rectangle((left, 16, right - 9, height - 16), radius=20, fill=panel)
+        y = 25
+        if portrait:
+            mask = Image.new("L", portrait.size)
+            ImageDraw.Draw(mask).ellipse((0, 0, 143, 143), fill=255)
+            image.paste(portrait, (left + 18, y), mask)
+            y += 155
+        for key in membership:
+            draw.text((left + 13, y), FIELDS[key], font=small_font, fill=muted)
+            value = fitted_text(str(values[key][0][0]), body_font, right - left - 37)
+            draw_text_with_shadow(draw, left + 13, y + 18, value, body_font)
+            y += 44
+
+    draw.rounded_rectangle((right, 16, edge, 16 + header_height), radius=18, fill=panel)
+    x = right + 13
+    y = 24
+    logo_y = 66 if metadata and header_height >= 100 else 22
+    reserve_logo_column = badge is not None and logo_y == 22
+    reserved = (118 if metadata else 0) + (58 if reserve_logo_column else 0)
+    text_width = edge - x - 13 - reserved
+    card_title = fitted_text(title, small_font, text_width)
+    draw.text((x, y), card_title, font=small_font, fill=muted)
+    y += 21
+    for key in header:
+        font = title_font if key == "nickname" else body_font
+        line = fitted_text(str(values[key][0][0]), font, text_width)
+        draw_text_with_shadow(draw, x, y, line, font)
+        y += 41 if key == "nickname" else 25
+    draw.line((x, 16 + header_height - 8, edge - 13, 16 + header_height - 8), fill=accent, width=2)
+    if metadata:
+        for index, key in enumerate(metadata):
+            prefix = "Level" if key == "level" else "Rank"
+            line = fitted_text(f"{prefix} {values[key][0][0]}", small_font, 104)
+            draw.text((edge - 13 - small_font.getlength(line), 24 + index * 20), line, font=small_font, fill=white)
+    if badge:
+        logo_x = edge - 57 if not metadata or logo_y == 66 else edge - 175
+        image.paste(badge, (logo_x, logo_y), badge)
+
+    if stats_height:
+        y = 16 + header_height + 8
+        draw.rounded_rectangle((right, y, edge, y + stats_height), radius=17, fill=secondary)
+        if progress:
+            bar = (x, y + 9, edge - 13, y + 35)
+            draw.rounded_rectangle(bar, radius=13, fill=(14, 11, 17))
+            fill_width = round((bar[2] - bar[0]) * max(0, min(1, progress.fraction)))
+            if fill_width:
+                draw.rounded_rectangle((bar[0], bar[1], bar[0] + fill_width, bar[3]),
+                                       radius=min(13, fill_width // 2), fill=accent)
+            score = f"{progress.score:,} / {progress.target:,}" if xp else f"{progress.fraction:.0%}"
+            score_width = body_font.getlength(score)
+            score_x = (bar[0] + bar[2] - score_width) / 2
+            draw.rounded_rectangle((score_x - 7, y + 11, score_x + score_width + 7, y + 33),
+                                   radius=6, fill=(20, 13, 23))
+            draw_text_with_shadow(draw, score_x, y + 10, score, body_font)
+            draw.text((x, y + 40), "Server Score" if xp else "XP Progress", font=small_font, fill=muted)
+            if next_role:
+                label = fitted_text(f"Next Role: {next_role}", small_font, edge - x - 25)
+                draw.text((x, y + 61), label, font=small_font, fill=white)
+        else:
+            draw_text_with_shadow(draw, x, y + 10, str(xp), body_font)
+
+    if details:
+        draw.rounded_rectangle((right, details_y, edge, details_y + details_height), radius=18, fill=panel)
+        cell_width = (edge - right - 26) // 2
+        for index, (label, value, color) in enumerate(details):
+            col_x = x + (index % 2) * cell_width
+            row_y = details_y + 10 + (index // 2) * 43
             if label:
-                draw.text((x, y), label, font=label_font, fill=(182, 204, 202))
-            if icon:
-                mask = Image.new("L", icon.size)
-                ImageDraw.Draw(mask).ellipse((0, 0, 63, 63), fill=255)
-                image.paste(icon, (x, y + 19), mask)
-                continue
+                draw.text((col_x, row_y), label, font=small_font, fill=muted)
             if color:
-                draw.rounded_rectangle((x, y + 19, x + 7, y + 39), radius=2, fill=color)
-                x += 13
-            draw.text((x, y + 20), fitted_text(value, body_font, 330), font=body_font, fill="white")
-        y += row_height
+                draw.rounded_rectangle((col_x, row_y + 20, col_x + 6, row_y + 35), radius=2, fill=color)
+                col_x += 12
+            draw_text_with_shadow(draw, col_x, row_y + 17, fitted_text(value, body_font, cell_width - 22), body_font)
+
     output = io.BytesIO()
     add_rounded_corners(image, 25).save(output, format="PNG")
     output.seek(0)
-    description = "\n".join([
-        title,
-        *(f"{FIELDS[key]}: {', '.join(value for value, _ in values[key])}" for key in fields if key in values),
-    ])
-    return discord.File(output, filename="community_profile.png", description=description[:1024])
+    description = [title]
+    for key in fields:
+        if values.get(key):
+            text = (f"{progress.fraction:.0%}" if key == "progress" and not xp else
+                    ", ".join(str(value) for value, _ in values[key]))
+            description.append(f"{FIELDS[key]}: {text}")
+    if next_role:
+        description.append(f"Next role: {next_role}")
+    return discord.File(output, filename="community_profile.png", description="\n".join(description)[:1024])
 
 
 async def generate_community_card(member, profile):
