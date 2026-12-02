@@ -9,7 +9,7 @@ Currently a Discord Bot which is in development.
 | --- | --- |
 | [1 · Guild security and development deployment](docs/phase1.md) | Operational on PortalBot Beta |
 | [2 · Guild configuration and branding](docs/phase2.md) | Implemented on `dev`. Final visual and interaction review is owner-led |
-| [3 · Profiles and command consolidation](docs/phase3.md) | Phase 3G command tree and onboarding implemented. Live command sync and owner interaction review are tracked in the Phase 3 guide. |
+| [3 · Profiles and command consolidation](docs/phase3.md) | Complete and owner-verified on PortalBot Beta, including Phase 3G and all 13 approved categories. Verified build `e6ef37d`. |
 | Verified Account Moderation Integration | Deferred until verification is live in production. Revisit linking banned-list reports to verified player profiles through stable IDs such as Xbox XUIDs. |
 
 # Contributors

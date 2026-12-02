@@ -1,4 +1,13 @@
-# Player profiles in Beta
+# Phase 3 · Player profiles and command consolidation
+
+Phase 3 is complete and owner-verified on PortalBot Beta as of December 2, 2026. This includes Phase 3G and all 13 approved categories. The project owner tested the new Beta commands and confirmed they work.
+
+- Verified implementation commit `e6ef37d`.
+- The Beta **Sync with Panel** workflow succeeded. Beta's running revision matched the commit and startup completed without logged errors. [Deployment run](https://github.com/MRP-PortalBot/PortalBot/actions/runs/46963958529)
+- All 18 focused tests passed before deployment.
+- Final command inventory: 28 slash commands, one prefix command (`>sync`), and two context-menu actions (**View Player Profile** and **Remind Me**).
+
+## Player profiles in Beta
 
 Use `/profile manage` for Overview, Minecraft, Community, and Privacy. Use `/profile view [member]` to open the Community card and switch to the Global card. The profile module follows the existing guild setup defaults. Its switch preserves data.
 
@@ -12,7 +21,7 @@ PortalBot Beta uses its own personal-account public client and Microsoft's devic
 
 PortalBot requests only the Xbox sign-in scope. Tokens remain in memory for the exchange and are discarded before the confirmation prompt. The confirmed gamertag and canonical XUID use the existing association tables, uniqueness constraints, history, and conflict review. No new database migration or hosted OAuth callback is required.
 
-Platform administrators can review pending conflicts through `/profile conflicts list` and close them with a recorded decision and a reference to restricted ownership evidence. Keep the evidence itself in a restricted review system. A voluntary unlink decision requires the XUID to be unassociated. Potential claimants still need fresh Xbox verification after release. Staff cannot transfer ownership through the profile interface.
+Platform administrators can review pending conflicts through `/profile conflicts` and close them with a recorded decision and a reference to restricted ownership evidence. Keep the evidence itself in a restricted review system. A voluntary unlink decision requires the XUID to be unassociated. Potential claimants still need fresh Xbox verification after release. Staff cannot transfer ownership through the profile interface.
 
 - [Discord user and connection objects](https://docs.discord.com/developers/resources/user#connection-object)
 - [Microsoft Xbox sign-in for title websites](https://learn.microsoft.com/en-us/xbox/gdk/docs/services/fundamentals/s2s-auth-calls/service-authentication/live-website-authentication)
@@ -36,4 +45,4 @@ After migration, integrate through `dev` and verify the **Sync with Panel** work
 - Available commands appear in `/help`. The `/utility post` editor requires publication confirmation. `/utility remind` and the **Remind Me** context menu share the existing reminder store.
 - `/admin servers` and `/admin permits` replace separate diagnostics and permit commands. The SQLite administration commands and Jishaku are retired.
 
-After the Beta revision is running, a P3 operator confirms `>sync global` to publish global changes, then confirms `>sync all` to refresh every guild scope. Use the server's configured prefix where it differs from `>`. Verify that the old names disappear and `/mrp` appears only in the configured MRP guild. Phase 3 remains pending the owner-led Beta interaction review.
+After the Beta revision is running, a P3 operator confirms `>sync global` to publish global changes, then confirms `>sync all` to refresh every guild scope. Use the server's configured prefix where it differs from `>`. Verify that the old names disappear and `/mrp` appears only in the configured MRP guild. The owner completed the Beta interaction review.
