@@ -1,8 +1,11 @@
 """Discord entry points for unified player profiles."""
+import asyncio
 import re
+import time
 from typing import Literal
 
 import discord
+import httpx
 from discord import app_commands
 from discord.ext import commands
 
@@ -14,7 +17,11 @@ from utils.database.__database import PortalbotProfile
 from utils.database.__profile_models import GuildProfile, MinecraftConflict, MinecraftHistory, ProfileMembership, utc_now
 
 from . import __profile_service as service
+from . import __xbox_verification as xbox
 from .__profile_views import open_realm_selection_panel
+
+VERIFICATION_SESSIONS = {}
+VERIFICATION_LIMIT = 20
 
 
 def display(text):
@@ -50,7 +57,12 @@ def profile_embed(guild_id, player, profile, section, *, private=False):
             inline=False,
         )
     if section == "Minecraft":
-        embed.description = "Xbox verification is currently unavailable."
+        if not xbox.enabled():
+            embed.description = "Xbox verification is currently unavailable."
+        elif player.DiscordLongID.isdecimal() and int(player.DiscordLongID) in VERIFICATION_SESSIONS:
+            embed.description = "Xbox verification pending. Use the private verification message to continue."
+        else:
+            embed.description = "Sign in with Microsoft to verify your Minecraft account."
         history = MinecraftHistory.select().where(MinecraftHistory.player == player).order_by(
             MinecraftHistory.id.desc()
         ).limit(8)
@@ -110,6 +122,8 @@ class ProfileEdit(discord.ui.Modal):
             )
         else:
             result = service.set_manual(self.player, self.entry.value, self.version)
+            if result == "Unverified gamertag saved.":
+                await cancel_verification(self.actor_id)
         await interaction.response.send_message(result, ephemeral=True)
 
 
@@ -134,6 +148,8 @@ class ConfirmProfileAction(discord.ui.View):
         self.stop()
         if self.action == "unlink":
             result = service.unlink(self.player, self.version)
+            if result == "Minecraft account unlinked.":
+                await cancel_verification(self.actor_id)
         else:
             result = service.change_community(
                 self.profile, self.actor_id, "reset", community=self.profile.community,
@@ -144,6 +160,119 @@ class ConfirmProfileAction(discord.ui.View):
     async def cancel(self, interaction, button):
         self.stop()
         await interaction.response.edit_message(content="Canceled.", view=None)
+
+
+async def cancel_verification(actor_id):
+    session = VERIFICATION_SESSIONS.get(actor_id)
+    if session is not None:
+        session.finish()
+        try:
+            await session.origin.edit_original_response(
+                content="Verification canceled because your Minecraft association changed.", embed=None, view=None,
+            )
+        except discord.HTTPException:
+            pass
+
+
+class XboxVerification(discord.ui.View):
+    def __init__(self, interaction, player):
+        super().__init__(timeout=780)
+        self.origin = interaction
+        self.actor_id = interaction.user.id
+        self.guild_id = interaction.guild_id
+        self.player = player
+        self.version = service.association_version(player)
+        self.task = None
+        self.identity = None
+        self.confirm_until = 0
+        self.confirm.disabled = True
+
+    def finish(self):
+        if VERIFICATION_SESSIONS.get(self.actor_id) is self:
+            del VERIFICATION_SESSIONS[self.actor_id]
+        self.identity = None
+        self.stop()
+        if self.task and self.task is not asyncio.current_task():
+            self.task.cancel()
+
+    async def on_timeout(self):
+        self.finish()
+
+    async def interaction_check(self, interaction):
+        if not await guard(interaction, actor_id=self.actor_id, guild_id=self.guild_id):
+            return False
+        if xbox.enabled() and VERIFICATION_SESSIONS.get(self.actor_id) is self:
+            return True
+        await interaction.response.send_message("This verification is no longer active.", ephemeral=True)
+        return False
+
+    def embed(self, title, description):
+        return brand_embed(discord.Embed(title=title, description=description), self.guild_id, "profile")
+
+    async def run(self, interaction):
+        try:
+            async with httpx.AsyncClient(timeout=15, follow_redirects=False, trust_env=False) as client:
+                uri, code, device_code, expires, interval = xbox.check_challenge(await xbox.begin(client))
+                deadline = time.monotonic() + min(expires, 690)
+                await interaction.edit_original_response(
+                    embed=self.embed(
+                        "Verification pending",
+                        f"Open [Microsoft sign-in]({uri}) and enter **`{code}`**. "
+                        "Only enter this code if you started verification. Check that Microsoft "
+                        "shows Portalbot Beta, then return here to confirm your gamertag.",
+                    ),
+                    view=self,
+                )
+                access = await xbox.access_token(client, device_code, deadline, interval)
+                try:
+                    self.identity = await xbox.xbox_identity(client, access)
+                finally:
+                    del access, device_code, code
+            self.confirm_until = time.monotonic() + 60
+            self.confirm.disabled = False
+            await interaction.edit_original_response(
+                embed=self.embed(
+                    "Confirm Minecraft account",
+                    f"Xbox returned **{display(self.identity[1])}**. Confirm within one minute "
+                    "to save this account or replace your current association.",
+                ),
+                view=self,
+            )
+            await asyncio.sleep(60)
+            message = "The confirmation expired. Start verification again."
+        except xbox.PilotError as error:
+            message = str(error)
+        except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError):
+            message = "Microsoft or Xbox could not complete verification. Try again later."
+        except discord.HTTPException:
+            return
+        finally:
+            self.finish()
+        try:
+            await interaction.edit_original_response(content=message, embed=None, view=None)
+        except discord.HTTPException:
+            pass
+
+    @discord.ui.button(label="Confirm link", style=discord.ButtonStyle.success)
+    async def confirm(self, interaction, button):
+        identity = self.identity
+        if identity is None or time.monotonic() >= self.confirm_until:
+            self.finish()
+            await interaction.response.edit_message(content="Verification expired.", embed=None, view=None)
+            return
+        self.finish()
+        if service.association_version(self.player) != self.version:
+            message = "Your association changed. Start verification again."
+        elif service._record_authenticated_xbox(self.player, *identity, self.version):
+            message = "Minecraft account verified."
+        else:
+            message = "This account could not be linked. It may already belong to another PortalBot profile."
+        await interaction.response.edit_message(content=message, embed=None, view=None)
+
+    @discord.ui.button(label="Cancel")
+    async def cancel(self, interaction, button):
+        self.finish()
+        await interaction.response.edit_message(content="Verification canceled.", embed=None, view=None)
 
 
 class ProfilePanel(discord.ui.View):
@@ -159,6 +288,8 @@ class ProfilePanel(discord.ui.View):
         if section != "Minecraft":
             self.remove_item(self.edit)
             self.remove_item(self.unlink)
+        if section != "Minecraft" or not xbox.enabled():
+            self.remove_item(self.verify)
 
     async def interaction_check(self, interaction):
         return await guard(interaction, actor_id=self.actor_id, guild_id=self.guild_id)
@@ -181,6 +312,31 @@ class ProfilePanel(discord.ui.View):
             )
             return
         await interaction.response.send_modal(ProfileEdit(interaction, player, profile))
+
+    @discord.ui.button(label="Verify Minecraft Account", style=discord.ButtonStyle.primary)
+    async def verify(self, interaction, button):
+        if not xbox.enabled():
+            await interaction.response.send_message("Verification is unavailable here.", ephemeral=True)
+            return
+        if interaction.user.id in VERIFICATION_SESSIONS:
+            await interaction.response.send_message("You already have a verification in progress.", ephemeral=True)
+            return
+        if len(VERIFICATION_SESSIONS) >= VERIFICATION_LIMIT:
+            await interaction.response.send_message("Verification is busy. Try again shortly.", ephemeral=True)
+            return
+        player, _ = service.refresh_member(interaction.user)
+        session = XboxVerification(interaction, player)
+        VERIFICATION_SESSIONS[interaction.user.id] = session
+        try:
+            await interaction.response.send_message(
+                embed=session.embed("Verification pending", "Requesting a Microsoft sign-in code…"),
+                view=session, ephemeral=True,
+            )
+        except BaseException:
+            session.finish()
+            raise
+        if VERIFICATION_SESSIONS.get(interaction.user.id) is session:
+            session.task = asyncio.create_task(session.run(interaction))
 
     @discord.ui.button(label="Unlink", style=discord.ButtonStyle.danger)
     async def unlink(self, interaction, button):
