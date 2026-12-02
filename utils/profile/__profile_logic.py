@@ -52,7 +52,8 @@ async def generate_profile_card(member, player, guild_profile, *, own):
     if own and module_enabled(guild_id, "levels"):
         level_stats = fetch_profile_stats(member, guild_id)
     consoles = SimpleNamespace(
-        XBOX=f"{tag[:64]}  [Verified]" if tag and verified else tag[:64],
+        XBOX=tag[:64],
+        xbox_verified=verified,
         Playstation=player.Playstation if own else "",
         Switch=player.Switch if own else "",
         SwitchNNID=player.SwitchNNID if own else "",
@@ -65,6 +66,8 @@ async def generate_profile_card(member, player, guild_profile, *, own):
     if guild_profile.nickname:
         identities.append(f"Server nickname: {guild_profile.nickname}")
     identities.append(f"Minecraft: {consoles.XBOX or 'Unlinked'}")
+    if consoles.XBOX and verified:
+        identities.append("Xbox account verified")
     card.description = "\n".join(identities)
     return card
 
@@ -288,13 +291,17 @@ def draw_console_usernames(image, query):
         ("PlayStation", PS_LOGO_PATH, query.Playstation),
         ("Nintendo Switch", NS_LOGO_PATH, query.Switch),
     ]
-    for _, path, username in consoles:
+    for console, path, username in consoles:
         if username and username != "None":
             try:
                 logo = Image.open(path).resize((24, 24))
                 image.paste(logo, (x, y), logo)
             except Exception:
                 pass
+            if console == "Xbox" and query.xbox_verified:
+                check = [(x + 29, y + 12), (x + 33, y + 16), (x + 41, y + 7)]
+                draw.line(check, fill=(13, 48, 29, 255), width=5, joint="curve")
+                draw.line(check, fill=(134, 255, 159, 255), width=3, joint="curve")
             username = fitted_text(username, smallest_font, image.width - x - PADDING)
             draw_text_with_shadow(draw, x + 5, y + 26, username, smallest_font)
             y += 50
