@@ -19,7 +19,7 @@ MODULES = {
     "realm_management": "Legacy realm management", "rules": "Rules",
     "moderation": "Legacy banned list", "welcome": "Welcome messages",
 }
-DELEGABLE_MODULES = {"daily_questions", "build", "rules", "levels", "moderation"}
+DELEGABLE_MODULES = {"profile", "daily_questions", "build", "rules", "levels", "moderation"}
 COMMAND_MODULES = {
     "daily-question": "daily_questions", "build": "build", "levels": "levels",
     "profile": "profile", "realm-profile": "realm_profiles", "realm": "realm_management",

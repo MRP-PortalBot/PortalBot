@@ -191,7 +191,7 @@ class MRP_Blacklist_Data(BaseModel):
 class PortalbotProfile(BaseModel):
     entryid = AutoField()
     DiscordName = TextField()
-    DiscordLongID = TextField()
+    DiscordLongID = CharField(20, unique=True)
     Timezone = TextField(default="None")
     XBOX = TextField(default="None")
     Playstation = TextField(default="None")
