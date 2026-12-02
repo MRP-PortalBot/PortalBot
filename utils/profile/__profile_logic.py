@@ -13,8 +13,6 @@ from utils.core_features.__common import (
     ensure_profile_exists,
 )
 from .__profile_service import association
-from utils.core_features.__guild import legacy_realm_guild
-from utils.realm_profiles.__rp_logic import guild_realm_profiles
 from utils.core_features.__branding import brand_embed
 
 DATA = Path(__file__).resolve().parents[2] / "data"
@@ -29,8 +27,6 @@ AVATAR_SIZE = 145
 PADDING = 25
 TEXT_EXTRA_PADDING = PADDING * 2
 SMALL_PADDING = 10
-BAR_HEIGHT = 30
-RADIUS = 15
 TEXT_COLOR = (255, 255, 255, 255)
 SHADOW_COLOR = (0, 0, 0, 200)
 SHADOW_OFFSET = 2
@@ -55,20 +51,10 @@ async def generate_profile_card(member, player, *, own):
         Switch=player.Switch if own else "",
         SwitchNNID=player.SwitchNNID if own else "",
     )
-    realm_profile = None
-    if own and legacy_realm_guild(member.guild.id):
-        entries = list(guild_realm_profiles(member.guild))
-        local_names = {entry.realm_name for entry in entries}
-
-        def visible_realms(legacy):
-            return ", ".join(name.strip() for name in legacy.split(",") if name.strip() in local_names)
-
-        realm_profile = SimpleNamespace(
-            RealmsJoined=visible_realms(player.RealmsJoined or ""),
-            RealmsAdmin=visible_realms(player.RealmsAdmin or ""),
-        )
-    card = render_profile_card(player.DiscordName, avatar, consoles, None, realm_profile)
-    identities = [f"Discord display name: {player.DiscordName}"]
+    # Stable stores these affiliations on the global profile, independent of the request guild.
+    realm_profile = player if own else None
+    card = render_profile_card(member.name, avatar, consoles, realm_profile)
+    identities = [f"Discord username: {member.name}", f"Discord display name: {player.DiscordName}"]
     identities.append(f"Minecraft: {consoles.XBOX or 'Unlinked'}")
     if consoles.XBOX and verified:
         identities.append("Xbox account verified")
@@ -78,9 +64,9 @@ async def generate_profile_card(member, player, *, own):
             if value and value != "None":
                 identities.append(f"{label}: {value}")
         if realm_profile:
-            if realm_profile.RealmsJoined:
+            if realm_profile.RealmsJoined and realm_profile.RealmsJoined != "None":
                 identities.append(f"Realm member: {realm_profile.RealmsJoined}")
-            if realm_profile.RealmsAdmin:
+            if realm_profile.RealmsAdmin and realm_profile.RealmsAdmin != "None":
                 identities.append(f"Realm operator: {realm_profile.RealmsAdmin}")
     card.description = "\n".join(identities)[:1024]
     return card
@@ -131,7 +117,7 @@ def render_section_card(section, name, paragraphs, *, accent=None):
     )
 
 
-def render_profile_card(name, avatar, consoles, level_stats, realm_profile):
+def render_profile_card(name, avatar, consoles, realm_profile):
     with Image.open(BACKGROUND_IMAGE_PATH) as background:
         image = background.convert("RGBA")
     if avatar:
@@ -144,18 +130,12 @@ def render_profile_card(name, avatar, consoles, level_stats, realm_profile):
         except OSError:
             pass
 
-    if level_stats is None:
-        draw = ImageDraw.Draw(image)
-        font, _, _, _ = load_fonts()
-        x = PADDING + AVATAR_SIZE + TEXT_EXTRA_PADDING
-        name = fitted_text(name, font, image.width - x - PADDING)
-        draw_text_with_shadow(draw, x, PADDING, name, font)
-        _, small_font, _, _ = load_fonts()
-        draw_text_with_shadow(draw, x, PADDING + 54, "Minecraft Realm Portal", small_font)
-    else:
-        score, role, rank = level_stats
-        level, progress, next_score = calculate_level(score)
-        draw_text_and_progress(image, name, score, level, progress, rank, next_score, role)
+    draw = ImageDraw.Draw(image)
+    font, small_font, _, _ = load_fonts()
+    x = PADDING + AVATAR_SIZE + TEXT_EXTRA_PADDING
+    name = fitted_text(name, font, image.width - x - PADDING)
+    draw_text_with_shadow(draw, x, PADDING, name, font)
+    draw_text_with_shadow(draw, x, PADDING + 54, "Minecraft Realm Portal", small_font)
 
     draw_console_usernames(image, consoles)
     if realm_profile:
@@ -240,62 +220,6 @@ async def generate_profile_embed(profile: Member, guild_id: int) -> Embed | None
 # ───────────────────────── SUPPORTING ─────────────────────────
 
 
-def fetch_profile_stats(member, guild_id):
-    longid = str(member.id)
-    score_query = database.ServerScores.get_or_none(
-        (database.ServerScores.DiscordLongID == longid)
-        & (database.ServerScores.ServerID == str(guild_id))
-    )
-    if score_query is None or score_query.Score < 0:
-        return None
-    server_score = score_query.Score
-    current_level = score_query.Level
-
-    next_role_query = (
-        database.LeveledRoles.select()
-        .where(
-            (database.LeveledRoles.ServerID == str(guild_id))
-            & (database.LeveledRoles.LevelThreshold > current_level)
-        )
-        .order_by(database.LeveledRoles.LevelThreshold.asc())
-        .first()
-    )
-    next_role_name = next_role_query.RoleName if next_role_query else "None"
-    return server_score, next_role_name, get_user_rank(guild_id, member.id)
-
-
-def draw_text_and_progress(
-    image, username, score, level, progress, rank, next_score, next_role
-):
-    draw = ImageDraw.Draw(image)
-    font, small_font, _, _ = load_fonts()
-
-    x = PADDING + AVATAR_SIZE + TEXT_EXTRA_PADDING
-    y = PADDING
-    rank_text = f"#{rank}" if rank is not None else ""
-    rank_x = image.width - 10 - PADDING - font.getbbox(rank_text)[2]
-    username = fitted_text(username, font, rank_x - x - 10)
-    draw_text_with_shadow(draw, x, y, username, font)
-    if rank_text:
-        draw_text_with_shadow(draw, rank_x, y, rank_text, font)
-
-    progress_y = y + 65
-    bar_width = image.width - x - PADDING - 10
-    draw_progress_bar(draw, x, progress_y, progress, bar_width, score, next_score)
-
-    y_below = progress_y + BAR_HEIGHT + 10
-    draw_text_with_shadow(draw, x, y_below, "Server Score ⤴", small_font)
-    role_text = fitted_text(f"Next Role: {next_role}", small_font, bar_width - 160)
-    role_text_width = small_font.getbbox(role_text)[2]
-    draw_text_with_shadow(
-        draw,
-        image.width - 10 - PADDING - role_text_width,
-        y_below,
-        role_text,
-        small_font,
-    )
-
-
 def draw_console_usernames(image, query):
     draw = ImageDraw.Draw(image)
     _, _, smallest_font, _ = load_fonts()
@@ -327,70 +251,31 @@ def draw_console_usernames(image, query):
 
 
 def draw_realms_info(image, query):
-    draw = ImageDraw.Draw(image)
-    _, small_font, _, _ = load_fonts()
-    overlay = Image.new("RGBA", image.size, (255, 255, 255, 0))
-    overlay_draw = ImageDraw.Draw(overlay)
-
+    _, heading, body, _ = load_fonts()
+    overlay = Image.new("RGBA", image.size)
+    draw = ImageDraw.Draw(overlay)
     x = PADDING + AVATAR_SIZE + TEXT_EXTRA_PADDING
-    y = image.height - 175
-    max_width = image.width - PADDING - x - 10
+    right = image.width - PADDING
+    width = right - x - 19
+    sections = (("Realms as OP:", query.RealmsAdmin), ("Realms as Member:", query.RealmsJoined))
 
-    def draw_wrapped(draw, text, font, x, y, max_width):
-        words, line = text.split(), ""
-        for word in words:
-            test = f"{line} {word}".strip()
-            if font.getlength(test) <= max_width:
-                line = test
+    for index, (title, stored) in enumerate(sections):
+        top = 107 + index * 111
+        draw.rounded_rectangle((x - 8, top, right, top + 104), radius=15, fill=(0, 0, 0, 88))
+        draw_text_with_shadow(draw, x + 3, top + 7, title, heading)
+        names = [name.strip() for name in (stored or "").split(",") if name.strip() and name.strip() != "None"]
+        lines = []
+        for name in names:
+            label = fitted_text(name, body, width)
+            if lines and body.getlength(f"{lines[-1]}, {label}") <= width:
+                lines[-1] = f"{lines[-1]}, {label}"
             else:
-                draw.text((x, y), line, font=font, fill=TEXT_COLOR)
-                y += 20
-                line = word
-        if line:
-            draw.text((x, y), line, font=font, fill=TEXT_COLOR)
-        return y + 20
-
-    def draw_section(title, realms):
-        nonlocal y
-        if realms and realms != "None":
-            draw_text_with_shadow(draw, x, y, title, small_font)
-            y += 25
-            box_y0 = y - 32
-            box_y1 = box_y0 + 30
-            overlay_draw.rounded_rectangle(
-                [x - 7, box_y0, image.width - PADDING - 10, box_y1],
-                radius=15,
-                fill=(0, 0, 0, 50),
-            )
-            text = ", ".join(realm.strip() for realm in realms.split(","))
-            y = draw_wrapped(draw, text, small_font, x, y, max_width)
-
-    draw_section("Realms as OP:", query.RealmsAdmin)
-    y += 15
-    draw_section("Realms as Member:", query.RealmsJoined)
+                lines.append(label)
+        if len(lines) > 4:
+            lines = [*lines[:3], "More in the card description"]
+        for row, line in enumerate(lines or ["None listed"]):
+            draw_text_with_shadow(draw, x + 3, top + 30 + row * 17, line, body)
     image.alpha_composite(overlay)
-
-
-def draw_progress_bar(draw, x, y, progress, width, current, max_score):
-    draw.rounded_rectangle(
-        [(x, y), (x + width, y + BAR_HEIGHT)],
-        radius=RADIUS,
-        fill=(50, 50, 50, 255),
-    )
-    fill_width = int(width * progress)
-    draw.rounded_rectangle(
-        [(x, y), (x + fill_width, y + BAR_HEIGHT)],
-        radius=RADIUS,
-        fill=(29, 188, 101, 255),
-    )
-
-    font = ImageFont.truetype(FONT_PATH, 25)
-    text = f"{current} / {max_score}"
-    text_bbox = font.getbbox(text)
-    text_x = x + (width // 2) - ((text_bbox[2] - text_bbox[0]) // 2)
-    ascent, descent = font.getmetrics()
-    text_y = y + (BAR_HEIGHT // 2) - ((ascent + descent) // 2)
-    draw_text_with_shadow(draw, text_x, text_y, text, font)
 
 
 def fitted_text(text, font, width):

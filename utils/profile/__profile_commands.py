@@ -382,6 +382,42 @@ class ProfilePanel(discord.ui.View):
         )
 
 
+async def show_display_card(interaction, member, card):
+    await interaction.response.defer(ephemeral=True)
+    if card == "Global":
+        player = service.refresh_identity(member)
+        file = await generate_profile_card(member, player, own=member.id == interaction.user.id)
+    else:
+        _, profile = service.refresh_member(member)
+        file = await generate_community_card(member, profile)
+    await interaction.edit_original_response(
+        attachments=[file], view=ProfileCardSwitch(interaction, member.id, card),
+    )
+
+
+class ProfileCardSwitch(discord.ui.View):
+    def __init__(self, interaction, member_id, card):
+        super().__init__(timeout=300)
+        self.actor_id = interaction.user.id
+        self.guild_id = interaction.guild_id
+        self.member_id = member_id
+        self.destination = "Community" if card == "Global" else "Global"
+        self.switch.label = f"{self.destination} Profile"
+
+    async def interaction_check(self, interaction):
+        return await guard(interaction, actor_id=self.actor_id, guild_id=self.guild_id)
+
+    @discord.ui.button(label="Switch Profile")
+    async def switch(self, interaction, button):
+        member = (interaction.user if interaction.user.id == self.member_id
+                  else interaction.guild.get_member(self.member_id))
+        if not guild_member(interaction.guild, member) or member.bot:
+            await interaction.response.send_message("This member is unavailable in this server.", ephemeral=True)
+            return
+        await show_display_card(interaction, member, self.destination)
+        self.stop()
+
+
 @app_commands.guild_only()
 class ProfileCommands(commands.GroupCog, name="profile"):
     staff = app_commands.Group(name="staff", description="Manage profiles in this server")
@@ -419,13 +455,7 @@ class ProfileCommands(commands.GroupCog, name="profile"):
         member = member or interaction.user
         if not await guard(interaction) or not await self.member_target(interaction, member):
             return
-        if card == "Global":
-            await show_profile_card(interaction, member)
-            return
-        await interaction.response.defer(ephemeral=True)
-        _, profile = service.refresh_member(member)
-        file = await generate_community_card(member, profile)
-        await interaction.edit_original_response(attachments=[file])
+        await show_display_card(interaction, member, card)
 
     @app_commands.command(name="view", description="View a member's basic player profile")
     async def view(self, interaction: discord.Interaction, member: discord.Member = None):
