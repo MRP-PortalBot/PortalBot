@@ -9,7 +9,7 @@ import httpx
 from discord import app_commands
 from discord.ext import commands
 
-from utils.core_features.__branding import brand_embed
+from utils.core_features.__branding import brand_embed, resolve_branding
 from utils.core_features.__guild import (
     discord_administrator, feature_staff, guild_member, module_enabled, platform_administrator,
 )
@@ -18,7 +18,7 @@ from utils.database.__profile_models import GuildProfile, MinecraftConflict, Min
 
 from . import __profile_service as service
 from . import __xbox_verification as xbox
-from .__profile_logic import generate_profile_card
+from .__profile_logic import generate_profile_card, render_section_card
 from .__profile_views import open_realm_selection_panel
 
 VERIFICATION_SESSIONS = {}
@@ -45,66 +45,53 @@ async def guard(interaction, *, actor_id=None, guild_id=None, staff=False, sensi
     return allowed
 
 
-def profile_embed(guild_id, player, profile, section, *, private=False):
-    embed = discord.Embed(title=f"Profile · {section}")
-    tag, verified = service.association(player)
-    if section in {"Overview", "Minecraft"}:
-        if section == "Overview":
-            embed.add_field(name="Discord display name", value=display(player.DiscordName))
-            embed.add_field(name="Server display name", value=display(profile.nickname or player.DiscordName))
-        embed.add_field(
-            name="Minecraft gamertag",
-            value=f"{display(tag)} {'✓' if verified else '(unverified)'}" if tag else "No account linked",
-            inline=False,
-        )
+def community_details(profile):
+    history = ProfileMembership.select().where(ProfileMembership.profile == profile).order_by(
+        ProfileMembership.id.desc()
+    ).limit(8)
+    return profile.community or "No community details.", [
+        f"{row.created_at:%Y-%m-%d} · {'Active' if row.active else 'Left'}" for row in history
+    ]
+
+
+def section_details(player, profile, section):
     if section == "Minecraft":
+        tag, verified = service.association(player)
+        status = "Verified" if verified else "Unverified" if tag else "Unlinked"
+        paragraphs = [f"{tag} · {status}" if tag else status]
         if not xbox.enabled():
-            embed.description = "Xbox verification is currently unavailable."
-        elif player.DiscordLongID.isdecimal() and int(player.DiscordLongID) in VERIFICATION_SESSIONS:
-            embed.description = "Xbox verification pending. Use the private verification message to continue."
-        else:
-            embed.description = "Sign in with Microsoft to verify your Minecraft account."
+            paragraphs.append("Xbox verification is currently unavailable.")
+        elif int(player.DiscordLongID) in VERIFICATION_SESSIONS:
+            paragraphs.append("Verification pending. Continue in the private verification message.")
         history = MinecraftHistory.select().where(MinecraftHistory.player == player).order_by(
             MinecraftHistory.id.desc()
         ).limit(8)
-        entries = [
-            f"{row.created_at:%Y-%m-%d} · {row.action} · {display(row.gamertag)[:75]}"
-            for row in history
-        ]
+        entries = [f"{row.created_at:%Y-%m-%d} · {row.action} · {row.gamertag[:64]}" for row in history]
         if entries:
-            embed.add_field(name="Recent association history", value="\n".join(entries), inline=False)
+            paragraphs.extend(["Recent association history", *entries])
+        return paragraphs
     if section == "Community":
-        embed.description = discord.utils.escape_markdown(profile.community) if profile.community else "No community details."
-        if private:
-            history = ProfileMembership.select().where(ProfileMembership.profile == profile).order_by(
-                ProfileMembership.id.desc()
-            ).limit(8)
-            embed.add_field(
-                name="Recent server membership",
-                value="\n".join(
-                    f"{row.created_at:%Y-%m-%d} · {'Active' if row.active else 'Left'}" for row in history
-                ) or "No history",
-                inline=False,
-            )
-    if section == "Privacy":
-        embed.description = (
-            "Members of this server can see your Discord display name, server display name, "
-            "gamertag and verification status. You and authorized staff in this server can see "
-            "your community details and membership history here. Your Minecraft association "
-            "history is visible to you in the Minecraft tab."
-        )
-    return brand_embed(embed, guild_id, "profile")
+        community, history = community_details(profile)
+        return [community, "Recent server membership", *(history or ["No history"])]
+    return [
+        "Members of this server can see your Discord display name, server display name, "
+        "gamertag and verification status.",
+        "You and authorized staff can see your community details and membership history here.",
+        "Your Minecraft association history is visible only to you in the Minecraft section.",
+    ]
 
 
-async def overview_card(interaction, member, *, panel=False):
+async def show_profile_card(interaction, member, *, panel=False, section="Overview"):
     await interaction.response.defer(ephemeral=True, thinking=not panel)
     player, profile = service.refresh_member(member)
-    embed = profile_embed(interaction.guild_id, player, profile, "Overview")
-    file = await generate_profile_card(member, player, profile, own=member.id == interaction.user.id)
-    if not embed.image:
-        embed.set_image(url=f"attachment://{file.filename}")
-    view = ProfilePanel(interaction) if panel else None
-    await interaction.edit_original_response(embed=embed, attachments=[file], view=view)
+    if section == "Overview":
+        file = await generate_profile_card(member, player, profile, own=member.id == interaction.user.id)
+    else:
+        name = profile.nickname or player.DiscordName
+        accent = resolve_branding(interaction.guild_id, "profile").get("color")
+        file = render_section_card(section, name, section_details(player, profile, section), accent=accent)
+    view = ProfilePanel(interaction, section) if panel else None
+    await interaction.edit_original_response(embed=None, attachments=[file], view=view)
 
 
 class ProfileEdit(discord.ui.Modal):
@@ -308,15 +295,7 @@ class ProfilePanel(discord.ui.View):
 
     @discord.ui.select(placeholder="Profile section")
     async def sections(self, interaction, select):
-        section = select.values[0]
-        if section == "Overview":
-            await overview_card(interaction, interaction.user, panel=True)
-            return
-        player, profile = service.refresh_member(interaction.user)
-        await interaction.response.edit_message(
-            embed=profile_embed(self.guild_id, player, profile, section, private=True),
-            attachments=[], view=ProfilePanel(interaction, section),
-        )
+        await show_profile_card(interaction, interaction.user, panel=True, section=select.values[0])
 
     @discord.ui.button(label="Edit gamertag")
     async def edit(self, interaction, button):
@@ -376,12 +355,12 @@ class ProfileCommands(commands.GroupCog, name="profile"):
     @app_commands.command(name="me", description="Open your player profile")
     async def me(self, interaction: discord.Interaction):
         if await guard(interaction):
-            await overview_card(interaction, interaction.user, panel=True)
+            await show_profile_card(interaction, interaction.user, panel=True)
 
     @app_commands.command(name="view", description="View a member's basic player profile")
     async def view(self, interaction: discord.Interaction, member: discord.Member = None):
         if await guard(interaction) and await self.member_target(interaction, member or interaction.user):
-            await overview_card(interaction, member or interaction.user)
+            await show_profile_card(interaction, member or interaction.user)
 
     async def member_target(self, interaction, member):
         if guild_member(interaction.guild, member) and not member.bot:
@@ -395,7 +374,7 @@ class ProfileCommands(commands.GroupCog, name="profile"):
             return
         current = member if guild_member(interaction.guild, member) else interaction.guild.get_member(member.id)
         if current and not current.bot:
-            player, profile = service.refresh_member(current)
+            _, profile = service.refresh_member(current)
         else:
             profile = GuildProfile.get_or_none(
                 (GuildProfile.guild_id == str(interaction.guild_id)) & (GuildProfile.active == False)
@@ -408,9 +387,11 @@ class ProfileCommands(commands.GroupCog, name="profile"):
             if profile is None:
                 await interaction.response.send_message("No profile history in this server.", ephemeral=True)
                 return
-            player = profile.player
+        community, history = community_details(profile)
+        embed = discord.Embed(title="Profile · Community", description=discord.utils.escape_markdown(community))
+        embed.add_field(name="Recent server membership", value="\n".join(history) or "No history", inline=False)
         await interaction.response.send_message(
-            embed=profile_embed(interaction.guild_id, player, profile, "Community", private=True), ephemeral=True,
+            embed=brand_embed(embed, interaction.guild_id, "profile"), ephemeral=True,
         )
 
     @staff.command(name="edit", description="Edit community details in this server")

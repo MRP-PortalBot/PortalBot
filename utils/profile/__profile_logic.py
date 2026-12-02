@@ -2,8 +2,9 @@ import asyncio
 import io
 from pathlib import Path
 from types import SimpleNamespace
+from textwrap import wrap
 import discord
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 from discord import File, Embed, Member
 from utils.database import __database as database
 from utils.core_features.__common import (
@@ -57,8 +58,59 @@ async def generate_profile_card(member, player, guild_profile, *, own):
         SwitchNNID=player.SwitchNNID if own else "",
     )
     realm_profile = player if own and legacy_realm_guild(guild_id) else None
-    return render_profile_card(
+    card = render_profile_card(
         guild_profile.nickname or player.DiscordName, avatar, consoles, level_stats, realm_profile,
+    )
+    identities = [f"Discord display name: {player.DiscordName}"]
+    if guild_profile.nickname:
+        identities.append(f"Server nickname: {guild_profile.nickname}")
+    identities.append(f"Minecraft: {consoles.XBOX or 'Unlinked'}")
+    card.description = "\n".join(identities)
+    return card
+
+
+def render_section_card(section, name, paragraphs, *, accent=None):
+    title_font, body_font, _, _ = load_fonts()
+    with Image.open(BACKGROUND_IMAGE_PATH) as background:
+        width, original_height = background.size
+        max_width = width - 2 * PADDING - 24
+        lines = []
+        for paragraph in paragraphs:
+            # Wrap by measured pixel width after a conservative character limit.
+            for candidate in wrap(paragraph, width=66):
+                while body_font.getlength(candidate) > max_width:
+                    shortened = len(candidate) - 1
+                    while body_font.getlength(candidate[:shortened]) > max_width:
+                        shortened -= 1
+                    lines.append(candidate[:shortened].rstrip())
+                    candidate = candidate[shortened:].lstrip()
+                lines.append(candidate)
+        line_height = 27
+        height = max(original_height, 128 + len(lines) * line_height)
+        image = ImageOps.fit(background.convert("RGBA"), (width, height))
+    shade = Image.new("RGBA", image.size)
+    draw = ImageDraw.Draw(shade)
+    draw.rounded_rectangle(
+        (PADDING, PADDING, width - PADDING, height - PADDING),
+        radius=17, fill=(11, 17, 23, 224),
+    )
+    image.alpha_composite(shade)
+    draw = ImageDraw.Draw(image)
+    x = PADDING + 12
+    draw_text_with_shadow(draw, x, 35, section, title_font)
+    draw_text_with_shadow(draw, x, 83, fitted_text(name, body_font, max_width), body_font)
+    color = (134, 190, 144) if accent is None else (
+        (accent >> 16) & 255, (accent >> 8) & 255, accent & 255,
+    )
+    draw.line((x, 107, width - x, 107), fill=color, width=2)
+    for index, line in enumerate(lines):
+        draw_text_with_shadow(draw, x, 118 + index * line_height, line, body_font)
+    output = io.BytesIO()
+    add_rounded_corners(image, radius=30).save(output, format="PNG")
+    output.seek(0)
+    return File(
+        fp=output, filename=f"profile_{section.lower()}.png",
+        description="\n".join([f"{section} · {name}", *paragraphs])[:1024],
     )
 
 
