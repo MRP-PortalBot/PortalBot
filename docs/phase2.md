@@ -1,6 +1,6 @@
 # Guild settings and branding
 
-Open `/configure bot_data` in your guild. The panel has Overview, General, Branding, Permissions, Channels, Roles, Modules, and Integrations. Existing guilds can use all sections immediately. Newly joined guilds start with essentials and can resume their six-step setup from Overview. Setup does not delete or replace existing configurations.
+Open `/configure server` in your guild. The panel has Overview, General, Branding, Permissions, Channels, Roles, Modules, and Integrations. Existing guilds can use all sections immediately. Newly joined guilds start with essentials and can use `/configure setup` to start or resume the setup wizard. Setup does not delete or replace existing configurations.
 
 Administrator role assignment and branding resets require Discord Administrator. Staff roles are scoped to supported feature management. The daily question bank remains platform-managed because it is shared. Legacy realm applications and moderation remain restricted to the configured legacy owner guild. Module switches preserve configuration and records. Overview shows missing assignments. The audit destination must be hidden from ordinary members.
 

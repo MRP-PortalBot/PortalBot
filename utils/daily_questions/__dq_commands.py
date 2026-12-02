@@ -7,8 +7,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils.database import __database as database
-from utils.admin.bot_management.__guild_settings import update_setting, notify_audit
-from utils.core_features.__guild import platform_administrator, feature_staff, guild_administrator, require_module
+from utils.core_features.__guild import platform_administrator, feature_staff, require_module
 from utils.helpers.__pagination import paginate_embed
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
 from utils.helpers.__logging_module import get_log
@@ -29,7 +28,7 @@ from .__dq_views import (
 _log = get_log(__name__)
 
 
-class DailyQuestionCommands(commands.GroupCog, name="daily-question"):
+class DailyQuestionCommands(commands.GroupCog, name="questions"):
     def __init__(self, bot):
         self.bot = bot
 
@@ -53,9 +52,7 @@ class DailyQuestionCommands(commands.GroupCog, name="daily-question"):
         async def run(interaction, *args):
             if not await require_module(interaction, "daily_questions"):
                 return
-            if action == "toggle":
-                permitted = guild_administrator(interaction.guild, interaction.user)
-            elif action in {"post", "repost", "suggest"}:
+            if action in {"post", "repost", "suggest"}:
                 permitted = (feature_staff(interaction.guild, interaction.user, "daily_questions")
                              or platform_administrator(actor_id, tier=2))
             else:
@@ -83,8 +80,6 @@ class DailyQuestionCommands(commands.GroupCog, name="daily-question"):
                 return self.list_questions
             case "reset-usage":
                 return self.reset_usage
-            case "toggle":
-                return self.toggle_daily_question
             case "suggest":
                 return self.suggest_question
 
@@ -251,22 +246,6 @@ class DailyQuestionCommands(commands.GroupCog, name="daily-question"):
             _log.error(f"Error listing questions: {e}", exc_info=True)
             await interaction.response.send_message(
                 "❌ Failed to list questions.", ephemeral=True
-            )
-
-    async def toggle_daily_question(self, interaction: discord.Interaction):
-        try:
-            bot_data = get_bot_data_for_server(str(interaction.guild.id))
-            enabled = not bot_data.daily_question_enabled
-            if update_setting(interaction, "modules", "daily_questions", enabled):
-                await notify_audit(interaction, "modules", "daily_questions")
-            status = "enabled" if enabled else "disabled"
-            await interaction.response.send_message(
-                f"✅ Daily questions {status}.", ephemeral=True
-            )
-        except Exception as e:
-            _log.error(f"Error toggling QOD: {e}", exc_info=True)
-            await interaction.response.send_message(
-                "❌ Failed to toggle QOD setting.", ephemeral=True
             )
 
     async def reset_usage(self, interaction: discord.Interaction):

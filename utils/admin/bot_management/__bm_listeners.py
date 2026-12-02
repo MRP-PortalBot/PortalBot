@@ -9,13 +9,6 @@ from utils.admin.bot_management.__bm_logic import _ensure_botdata_for_guild
 _log = get_log(__name__)
 
 
-def _first_welcome_channel_id(guild: discord.Guild) -> str:
-    """Prefer system channel; otherwise first text channel; else '0'."""
-    if guild.system_channel:
-        return str(guild.system_channel.id)
-    return str(guild.text_channels[0].id) if guild.text_channels else "0"
-
-
 class BotManagementListeners(commands.Cog):
     """Event listeners for bot-management lifecycle tasks."""
     def __init__(self, bot: commands.Bot):
@@ -23,12 +16,34 @@ class BotManagementListeners(commands.Cog):
 
     @commands.Cog.listener()
     async def on_guild_join(self, guild: discord.Guild):
-        """Ensure BotData exists for newly joined guilds."""
+        """Initialize newly joined guilds and send their first setup prompt."""
         _log.info(f"Joined guild {guild.name} ({guild.id}); ensuring BotData.")
-        # If your _ensure_botdata_for_guild relies on DB connection, wrap it:
         with database.db.connection_context():
-            # _ensure_botdata_for_guild handles create/repair idempotently
-            _ensure_botdata_for_guild(self.bot, guild)
+            created = _ensure_botdata_for_guild(self.bot, guild)
+        if not created or guild.me is None:
+            return
+
+        channels = [guild.system_channel, *guild.text_channels]
+        seen = set()
+        for channel in channels:
+            if channel is None or channel.id in seen:
+                continue
+            seen.add(channel.id)
+            permissions = channel.permissions_for(guild.me)
+            if not (permissions.view_channel and permissions.send_messages):
+                continue
+            try:
+                await channel.send(
+                    "Thanks for adding PortalBot. Server administrators can run "
+                    "`/configure setup` to get started.",
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except discord.Forbidden:
+                continue
+            except discord.HTTPException:
+                _log.warning("Could not send the setup welcome in guild %s", guild.id)
+            return
+
     # Optional: log leaves or clean up if you store per-guild caches
     @commands.Cog.listener()
     async def on_guild_remove(self, guild: discord.Guild):

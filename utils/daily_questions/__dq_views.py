@@ -31,7 +31,6 @@ class DailyQuestionActionView(discord.ui.View):
         self.add_item(DQButton("🗑️ Delete", "delete"))
         self.add_item(DQButton("📋 List", "list"))
         self.add_item(DQButton("🧪 Reset Usage", "reset-usage"))
-        self.add_item(DQButton("🔁 Toggle QOD", "toggle"))
         self.add_item(DQButton("💡 Suggest", "suggest"))
 
 
@@ -372,7 +371,7 @@ class SuggestModalNEW(discord.ui.Modal, title="Suggest a Question"):
             config = guild_config(interaction.guild_id)
             channel_id = str(config.question_suggest_channel or "") if config else ""
             log_channel = interaction.guild.get_channel(int(channel_id)) if channel_id.isdecimal() else None
-            if not config or not config.daily_question_enabled or not isinstance(log_channel, discord.TextChannel):
+            if not config or not module_enabled(interaction.guild_id, "daily_questions") or not isinstance(log_channel, discord.TextChannel):
                 await interaction.followup.send("Suggestions are unavailable in this server.", ephemeral=True)
                 return
             embed = discord.Embed(

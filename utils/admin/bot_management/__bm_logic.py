@@ -119,7 +119,7 @@ def _ensure_botdata_for_guild(bot, guild):
                 welcome_channel=desired_welcome,
             )
         _log.info(f"Created BotData for {guild.name} ({gid})")
-        return
+        return True
 
     changed = False
     if not row.server_name:
@@ -133,6 +133,7 @@ def _ensure_botdata_for_guild(bot, guild):
     if changed:
         row.save()
         _log.info(f"Repaired BotData for {guild.name} ({gid})")
+    return False
 
 def _create_bot_data(*, server_name: str, server_id: str, bot_id: str,
                      prefix: str = ">", pb_test_server_id: str = "448488274562908170",

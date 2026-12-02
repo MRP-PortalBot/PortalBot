@@ -1,12 +1,12 @@
 # admin/bot_management/__bm_commands.py
 import discord
-import io
 from discord import app_commands
 from utils.database import __database as database
 from utils.helpers.__checks import has_admin_level
-from utils.core_features.__guild import guild_administrator, guild_config
+from utils.core_features.__guild import MODULES, guild_administrator, guild_config, module_enabled, platform_administrator
 from utils.helpers.__logging_module import get_log
-from .__bm_views import GuildConfigPanel
+from utils.database.__guild_models import GuildRoleGrant
+from .__bm_views import GuildConfigPanel, WIZARD
 from utils.admin.bot_management.__bm_logic import (
     fetch_admins_by_level,
 )
@@ -14,13 +14,13 @@ from utils.admin.bot_management.__bm_logic import (
 _log = get_log(__name__)
 
 
-class PermitCommands(app_commands.Group):
+class PlatformCommands(app_commands.Group):
     def __init__(self):
-        super().__init__(name="permit", description="Manage bot permits")
+        super().__init__(name="admin", description="Platform administration")
 
-    @app_commands.command(name="list", description="List all permit levels.")
+    @app_commands.command(name="permits", description="Inspect and manage platform permits.")
     @has_admin_level(1)
-    async def list(self, interaction: discord.Interaction):
+    async def permits(self, interaction: discord.Interaction):
         levels = [1, 2, 3, 4]
         names = ["Moderators", "Administrators", "Bot Manager", "Owners"]
         embeds = []
@@ -31,15 +31,13 @@ class PermitCommands(app_commands.Group):
 
         embed = discord.Embed(
             title="Bot Administrators",
-            description="\n\n".join(embeds),
+            description="\n\n".join(embeds)[:4096],
             color=discord.Color.green(),
         )
         embed.set_footer(text="Only Permit 4 users can modify administrator list.")
-        await interaction.response.send_message(embed=embed)
+        view = PermitPanel(interaction, self) if platform_administrator(interaction.user.id, tier=4) else None
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
-    @app_commands.command(name="add", description="Add a bot administrator.")
-    @app_commands.describe(user="User to add", level="Permit level (1–4)")
-    @has_admin_level(4)
     async def add(
         self, interaction: discord.Interaction, user: discord.User, level: int
     ):
@@ -68,7 +66,7 @@ class PermitCommands(app_commands.Group):
             embed = discord.Embed(
                 title="✅ User Updated", description=msg, color=discord.Color.gold()
             )
-            await interaction.response.send_message(embed=embed)
+            await interaction.response.send_message(embed=embed, ephemeral=True)
 
         except Exception as e:
             _log.error(f"Error adding/updating {user}: {e}", exc_info=True)
@@ -79,9 +77,6 @@ class PermitCommands(app_commands.Group):
             if not database.db.is_closed():
                 database.db.close()
 
-    @app_commands.command(name="remove", description="Remove a bot administrator.")
-    @app_commands.describe(user="User to remove")
-    @has_admin_level(4)
     async def remove(self, interaction: discord.Interaction, user: discord.User):
         database.db.connect(reuse_if_open=True)
         try:
@@ -99,7 +94,7 @@ class PermitCommands(app_commands.Group):
             embed = discord.Embed(
                 title="🔧 Removal Result", description=msg, color=color
             )
-            await interaction.response.send_message(embed=embed)
+            await interaction.response.send_message(embed=embed, ephemeral=True)
 
         except Exception as e:
             _log.error(f"Error removing {user}: {e}", exc_info=True)
@@ -111,13 +106,131 @@ class PermitCommands(app_commands.Group):
                 database.db.close()
 
 
+    @app_commands.command(name="servers", description="Inspect the servers PortalBot serves.")
+    @has_admin_level(4)
+    async def servers(self, interaction: discord.Interaction):
+        guilds = sorted(interaction.client.guilds, key=lambda guild: guild.name.casefold())
+        if not guilds:
+            await interaction.response.send_message("No servers are available.", ephemeral=True)
+            return
+        view = PlatformServerPanel(interaction, guilds)
+        await interaction.response.send_message("Select a server to inspect.", view=view, ephemeral=True)
+
+
+class PlatformAdminPanel(discord.ui.View):
+    def __init__(self, interaction):
+        super().__init__(timeout=300)
+        self.actor_id = interaction.user.id
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.actor_id and platform_administrator(self.actor_id, tier=4):
+            return True
+        await interaction.response.send_message("Platform permit 4 is required.", ephemeral=True)
+        return False
+
+
+class PlatformServerPanel(PlatformAdminPanel):
+    def __init__(self, interaction, guilds):
+        super().__init__(interaction)
+        self.guilds = [guild.id for guild in guilds]
+        self.labels = {guild.id: guild.name for guild in guilds}
+        self.page = 0
+        self.update_options()
+
+    def update_options(self):
+        start = self.page * 25
+        self.server.options = [
+            discord.SelectOption(label=self.labels[guild_id][:100], value=str(guild_id))
+            for guild_id in self.guilds[start:start + 25]
+        ]
+        self.previous.disabled = self.page == 0
+        self.following.disabled = start + 25 >= len(self.guilds)
+
+    @discord.ui.select(placeholder="Select a server")
+    async def server(self, interaction, select):
+        guild = interaction.client.get_guild(int(select.values[0]))
+        if guild is None:
+            await interaction.response.send_message("This server is unavailable.", ephemeral=True)
+            return
+        config = guild_config(guild.id)
+        embed = discord.Embed(title=guild.name, description=f"Server ID `{guild.id}`")
+        if config:
+            embed.add_field(name="Prefix", value=discord.utils.escape_markdown(config.prefix or ">"))
+            embed.add_field(name="Rules channel ID", value=str(config.rule_channel or "Unassigned"))
+            embed.add_field(name="Administrator role ID", value=str(config.admin_role or "Unassigned"))
+        enabled = [label for key, label in MODULES.items() if module_enabled(guild.id, key)]
+        embed.add_field(name="Enabled modules", value=", ".join(enabled) or "None", inline=False)
+        grants = GuildRoleGrant.select().where(GuildRoleGrant.guild_id == str(guild.id))
+        roles = "\n".join(f"{MODULES.get(row.module, row.module)} · `{row.role_id}`" for row in grants)
+        embed.add_field(name="Delegated role IDs", value=roles[:1024] or "None", inline=False)
+        await interaction.response.edit_message(content=None, embed=embed, view=self)
+
+    @discord.ui.button(label="Previous")
+    async def previous(self, interaction, button):
+        self.page = max(0, self.page - 1)
+        self.update_options()
+        await interaction.response.edit_message(view=self)
+
+    @discord.ui.button(label="Next")
+    async def following(self, interaction, button):
+        self.page = min((len(self.guilds) - 1) // 25, self.page + 1)
+        self.update_options()
+        await interaction.response.edit_message(view=self)
+
+
+class PermitPanel(PlatformAdminPanel):
+    def __init__(self, interaction, commands):
+        super().__init__(interaction)
+        self.commands = commands
+        self.target = None
+        self.edit.disabled = True
+
+    @discord.ui.select(cls=discord.ui.UserSelect, placeholder="Select a user")
+    async def user(self, interaction, select):
+        self.target = select.values[0]
+        self.edit.disabled = False
+        await interaction.response.edit_message(view=self)
+
+    @discord.ui.button(label="Change Permit")
+    async def edit(self, interaction, button):
+        if self.target is not None:
+            await interaction.response.send_modal(PermitChange(self, self.target))
+
+
+class PermitChange(discord.ui.Modal, title="Change platform permit"):
+    level = discord.ui.TextInput(label="Permit level", placeholder="1–4, or 0 to revoke", min_length=1, max_length=1)
+
+    def __init__(self, panel, target):
+        super().__init__()
+        self.panel = panel
+        self.target = target
+
+    async def on_submit(self, interaction):
+        if not await self.panel.interaction_check(interaction):
+            return
+        if self.level.value == "0":
+            await self.panel.commands.remove(interaction, self.target)
+        elif self.level.value in {"1", "2", "3", "4"}:
+            await self.panel.commands.add(interaction, self.target, int(self.level.value))
+        else:
+            await interaction.response.send_message("Enter 1–4, or 0 to revoke.", ephemeral=True)
+
+
 class ConfigCommands(app_commands.Group):
     def __init__(self):
         super().__init__(name="configure", description="Bot configuration commands")
 
-    @app_commands.command(name="bot_data", description="Edit server bot configuration.")
+    @app_commands.command(name="server", description="Edit server bot configuration.")
     @app_commands.guild_only()
-    async def bot_data(self, interaction: discord.Interaction):
+    async def server(self, interaction: discord.Interaction):
+        await self.open_panel(interaction)
+
+    @app_commands.command(name="setup", description="Start or resume server setup.")
+    @app_commands.guild_only()
+    async def setup_server(self, interaction: discord.Interaction):
+        await self.open_panel(interaction, wizard=True)
+
+    async def open_panel(self, interaction, *, wizard=False):
         if not guild_administrator(interaction.guild, interaction.user):
             await interaction.response.send_message("Guild administrator permission is required.", ephemeral=True)
             return
@@ -131,43 +244,12 @@ class ConfigCommands(app_commands.Group):
             return
 
         view = GuildConfigPanel(interaction.guild, interaction.user.id)
+        if wizard and view.step < len(WIZARD):
+            view = GuildConfigPanel(
+                interaction.guild, interaction.user.id, WIZARD[view.step], wizard=True,
+            )
         await interaction.followup.send(embed=view.embed(), view=view, ephemeral=True)
 
-    @app_commands.command(
-        name="listguilds", description="List all guilds by ID and name."
-    )
-    @has_admin_level(4)
-    async def list_guilds(self, interaction: discord.Interaction):
-        # Use the client to access guilds (fix for AttributeError)
-        guilds = sorted(interaction.client.guilds, key=lambda g: g.name.casefold())
-
-        if not guilds:
-            await interaction.response.send_message("No guilds found.", ephemeral=True)
-            return
-
-        # Build lines once
-        lines = [f"`{g.id}` - {g.name}" for g in guilds]
-        joined = "\n".join(lines)
-
-        # Discord embed description hard limit is 4096 chars. Fall back to a file if too long.
-        if len(joined) <= 4000:
-            embed = discord.Embed(
-                title="📋 Guilds I'm In",
-                description=joined,
-                color=discord.Color.blue(),
-            )
-            embed.set_footer(text=f"Total: {len(guilds)} guilds")
-            await interaction.response.send_message(embed=embed, ephemeral=True)
-        else:
-            # Send as a text file to avoid message limits
-            raw_lines = [f"{g.id} - {g.name}" for g in guilds]
-            data = "\n".join(raw_lines).encode("utf-8")
-            file = discord.File(fp=io.BytesIO(data), filename="guilds.txt")
-            await interaction.response.send_message(
-                content=f"Total: {len(guilds)} guilds", file=file, ephemeral=True
-            )
-
-
 async def setup(bot: discord.Client):
-    bot.tree.add_command(PermitCommands())
+    bot.tree.add_command(PlatformCommands())
     bot.tree.add_command(ConfigCommands())

@@ -6,9 +6,10 @@ from discord import app_commands, Embed, Color, File
 
 import asyncio
 from utils.database import __database as database
-from utils.core_features.__guild import feature_staff, platform_administrator
-from utils.admin.bot_management.__bm_logic import load_config
+from utils.core_features.__guild import discord_administrator, feature_staff, platform_administrator, module_enabled, legacy_realm_guild
 from utils.helpers.__logging_module import get_log
+from utils.admin.bot_management.__guild_settings import notification_role
+from utils.database.__guild_models import GuildRoleGrant
 from utils.core_features.__common import calculate_level
 from .__ls_logic import (
     create_and_order_roles,
@@ -18,7 +19,7 @@ from .__ls_logic import (
     score_required_for_level,
 )
 
-from .__ls_views import LeaderboardView  # Add this import at the top
+from .__ls_views import LeaderboardView
 
 _log = get_log(__name__)
 
@@ -27,10 +28,16 @@ class LevelSystemCommands(commands.GroupCog, name="levels"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @app_commands.command(
-        name="setup", description="Create and organize leveled roles for this server."
-    )
-    @app_commands.check(lambda i: feature_staff(i.guild, i.user, "levels") or platform_administrator(i.user.id))
+    @app_commands.command(name="manage", description="Configure and reconcile level roles.")
+    @app_commands.guild_only()
+    async def manage(self, interaction: discord.Interaction):
+        if not can_manage_levels(interaction):
+            await interaction.response.send_message("Leveling staff access is required.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            "Manage level rewards and member roles.", view=LevelManagement(interaction, self), ephemeral=True,
+        )
+
     async def setup_roles(self, interaction: discord.Interaction):
         """Creates roles from the level chart and inserts them into the database."""
         guild = interaction.guild
@@ -63,16 +70,11 @@ class LevelSystemCommands(commands.GroupCog, name="levels"):
             )
             _log.exception(f"Unexpected error during setup in {guild.name}: {e}")
 
-    @app_commands.command(
-        name="sync_tatsu",
-        description="Sync scores from Tatsu for all users (MRP guild only).",
-    )
     async def sync_tatsu_scores(self, interaction: discord.Interaction):
         """Fetch and update Tatsu XP only for users with outdated scores."""
         await interaction.response.defer(ephemeral=True)
 
-        MRPguild_id = load_config()[0].get("MRP")
-        if interaction.guild.id != MRPguild_id:
+        if not legacy_realm_guild(interaction.guild_id):
             await interaction.followup.send(
                 "This command is restricted to the MRP guild.", ephemeral=True
             )
@@ -149,17 +151,13 @@ class LevelSystemCommands(commands.GroupCog, name="levels"):
             await interaction.followup.send("No users with XP found for this server.")
             return
 
-        view = LeaderboardView(interaction, entries)
+        view = LeaderboardView(interaction, self, entries)
         view.update_buttons()
 
         await interaction.followup.send(embed=view.get_embed(), view=view)
 
-    @app_commands.command(
-        name="rank", description="Check your XP rank and level in this server."
-    )
-    @app_commands.describe(user="The member to check (defaults to you)")
     async def rank(self, interaction: discord.Interaction, user: discord.Member = None):
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True, thinking=True)
 
         target = user or interaction.user
 
@@ -205,11 +203,6 @@ class LevelSystemCommands(commands.GroupCog, name="levels"):
 
         await interaction.followup.send(embed=embed)
 
-    @app_commands.command(
-        name="audit_roles",
-        description="Recheck and fix level roles for all server members.",
-    )
-    @app_commands.check(lambda i: feature_staff(i.guild, i.user, "levels") or platform_administrator(i.user.id))
     async def audit_roles(self, interaction: discord.Interaction):
         guild = interaction.guild
 
@@ -301,11 +294,8 @@ class LevelSystemCommands(commands.GroupCog, name="levels"):
             f"✅ Audit complete. {updated_count} member(s) had level roles fixed."
         )
 
-    @app_commands.command(
-        name="list_roles", description="List the level-based roles for this server."
-    )
     async def list_roles(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=True, thinking=True)
 
         roles = (
             database.LeveledRoles.select()
@@ -343,6 +333,93 @@ class LevelSystemCommands(commands.GroupCog, name="levels"):
         embed.description += "\n" + "\n".join(lines)
 
         await interaction.followup.send(embed=embed)
+
+
+def can_manage_levels(interaction):
+    return feature_staff(interaction.guild, interaction.user, "levels") or platform_administrator(interaction.user.id)
+
+
+class LevelManagement(discord.ui.View):
+    def __init__(self, interaction, commands):
+        super().__init__(timeout=300)
+        self.actor_id = interaction.user.id
+        self.guild_id = interaction.guild_id
+        self.commands = commands
+        if not discord_administrator(interaction.guild, interaction.user):
+            self.remove_item(self.configure)
+
+    async def interaction_check(self, interaction):
+        if (interaction.user.id == self.actor_id and interaction.guild_id == self.guild_id
+                and module_enabled(self.guild_id, "levels") and can_manage_levels(interaction)):
+            return True
+        await interaction.response.send_message("Leveling staff access is required.", ephemeral=True)
+        return False
+
+    @discord.ui.button(label="Set Up Level Roles")
+    async def setup_roles(self, interaction, button):
+        await self.commands.setup_roles(interaction)
+
+    @discord.ui.button(label="Reconcile Member Roles")
+    async def audit_roles(self, interaction, button):
+        await self.commands.audit_roles(interaction)
+
+    @discord.ui.button(label="View Rewards")
+    async def rewards(self, interaction, button):
+        await self.commands.list_roles(interaction)
+
+
+    @discord.ui.button(label="Configure Reward Role")
+    async def configure(self, interaction, button):
+        if not discord_administrator(interaction.guild, interaction.user):
+            await interaction.response.send_message("Discord Administrator permission is required.", ephemeral=True)
+            return
+        await interaction.response.send_modal(RewardRole(self))
+
+
+class RewardRole(discord.ui.Modal, title="Configure a level reward"):
+    level = discord.ui.TextInput(label="Existing reward level", max_length=3)
+    role = discord.ui.Label(text="Reward role", component=discord.ui.RoleSelect(required=True))
+
+    def __init__(self, panel):
+        super().__init__()
+        self.panel = panel
+
+    async def on_submit(self, interaction):
+        if not await self.panel.interaction_check(interaction):
+            return
+        guild = interaction.guild
+        if not discord_administrator(guild, interaction.user):
+            await interaction.response.send_message("Discord Administrator permission is required.", ephemeral=True)
+            return
+        text = self.level.value.strip()
+        selected = self.role.component.values
+        role = notification_role(guild, selected[0].id) if selected else None
+        if role is None or (interaction.user.id != guild.owner_id and role >= interaction.user.top_role):
+            await interaction.response.send_message("Choose a reward role below your role and PortalBot's role.", ephemeral=True)
+            return
+        if not text.isdecimal():
+            await interaction.response.send_message("Enter an existing level number.", ephemeral=True)
+            return
+        if GuildRoleGrant.select().where(GuildRoleGrant.guild_id == str(guild.id),
+                                         GuildRoleGrant.role_id == str(role.id)).exists():
+            await interaction.response.send_message("Delegated staff roles cannot be level rewards.", ephemeral=True)
+            return
+        model = database.LeveledRoles
+        scoped = (model.ServerID == str(guild.id))
+        with database.db.atomic():
+            row = model.get_or_none(scoped, model.LevelThreshold == int(text))
+            duplicate = model.select().where(scoped, model.RoleID == str(role.id), model.LevelThreshold != int(text)).exists()
+            if row and not duplicate:
+                row.RoleID = str(role.id)
+                row.RoleName = role.name
+                row.save(only=[model.RoleID, model.RoleName])
+        if row is None or duplicate:
+            await interaction.response.send_message("Choose an existing level and a role unused by another level.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            f"Saved the reward for level {row.LevelThreshold}. Use reconciliation to update current members.",
+            ephemeral=True,
+        )
 
 
 async def setup(bot: commands.Bot):

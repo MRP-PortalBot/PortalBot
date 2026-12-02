@@ -4,15 +4,12 @@ from discord.ext import commands
 from utils.helpers.__logging_module import get_log
 
 # Submodules
-from . import __rp_commands, __rp_tasks, __rp_views, __rp_directory
+from . import __rp_tasks, __rp_views, __rp_directory
 
 _log = get_log(__name__)
 
 
 async def setup(bot: commands.Bot):
-    # Register slash command groups
-    await __rp_commands.setup(bot)
-
     # Register persistent views (selects/modals)
     __rp_views.setup(bot)
 

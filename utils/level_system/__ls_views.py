@@ -5,11 +5,12 @@ from discord.ui import View, Button
 
 class LeaderboardView(View):
     def __init__(
-        self, interaction: discord.Interaction, entries: list, per_page: int = 10
+        self, interaction: discord.Interaction, commands, entries: list, per_page: int = 10
     ):
         super().__init__(timeout=60)
         self.interaction = interaction
         self.entries = entries
+        self.commands = commands
         self.per_page = per_page
         self.page = 0
         self.message = None
@@ -17,23 +18,8 @@ class LeaderboardView(View):
         self.update_buttons()
 
     def update_buttons(self):
-        self.clear_items()
-        if self.page > 0:
-            self.add_item(
-                Button(
-                    label="⬅️ Previous",
-                    style=discord.ButtonStyle.secondary,
-                    custom_id="prev",
-                )
-            )
-        if (self.page + 1) * self.per_page < len(self.entries):
-            self.add_item(
-                Button(
-                    label="Next ➡️",
-                    style=discord.ButtonStyle.secondary,
-                    custom_id="next",
-                )
-            )
+        self.previous.disabled = self.page == 0
+        self.next.disabled = (self.page + 1) * self.per_page >= len(self.entries)
 
     def get_embed(self):
         start = self.page * self.per_page
@@ -57,7 +43,25 @@ class LeaderboardView(View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if not await require_module(interaction, "levels"):
             return False
-        return interaction.user.id == self.interaction.user.id
+        if interaction.user.id == self.interaction.user.id and interaction.guild_id == self.interaction.guild_id:
+            return True
+        await interaction.response.send_message("Open your own leaderboard to use these actions.", ephemeral=True)
+        return False
+
+    @discord.ui.button(label="My Profile", row=1)
+    async def profile(self, interaction, button):
+        from utils.profile.__profile_commands import guard, show_display_card
+
+        if await guard(interaction):
+            await show_display_card(interaction, interaction.user, "Community", new_message=True)
+
+    @discord.ui.button(label="My Rank and XP", row=1)
+    async def rank(self, interaction, button):
+        await self.commands.rank(interaction)
+
+    @discord.ui.button(label="Level Rewards", row=1)
+    async def rewards(self, interaction, button):
+        await self.commands.list_roles(interaction)
 
     @discord.ui.button(
         label="⬅️ Previous", style=discord.ButtonStyle.secondary, custom_id="prev", row=0

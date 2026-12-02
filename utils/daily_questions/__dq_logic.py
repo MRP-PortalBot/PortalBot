@@ -1,3 +1,4 @@
+from utils.core_features.__guild import module_enabled
 from utils.core_features.__branding import brand_embed
 # utils/daily_questions/dq_logic.py
 
@@ -175,7 +176,7 @@ async def post_question_to_guild(
                 f"No BotData for guild {guild.id} — configure the server first."
             )
             return False
-        if not bot_data.daily_question_enabled:
+        if not module_enabled(guild.id, "daily_questions"):
             _log.debug(f"Daily Question disabled for {guild.name} ({guild.id}).")
             return False
         if not bot_data.daily_question_channel:

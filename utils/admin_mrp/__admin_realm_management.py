@@ -508,7 +508,7 @@ class RealmApplicationModal(ui.Modal):
 
         if member_count is None:
             await interaction.response.send_message(
-                "Member Count must be a number. Please run `/realm apply` again and enter a number for Member Count.",
+                "Member Count must be a number. Please run `/mrp directory apply` again and enter a number for Member Count.",
                 ephemeral=True,
             )
             return
@@ -518,7 +518,7 @@ class RealmApplicationModal(ui.Modal):
         )
         if world_start_date is None:
             await interaction.response.send_message(
-                "World Start Date must be a date, preferably `YYYY-MM-DD`. Please run `/realm apply` again.",
+                "World Start Date must be a date, preferably `YYYY-MM-DD`. Please run `/mrp directory apply` again.",
                 ephemeral=True,
             )
             return
@@ -814,7 +814,7 @@ class AdminRealmManagement(commands.GroupCog, name="realm"):
                 value=(
                     "You now have moderation privileges in your realm channel. "
                     "You can update the topic, manage messages, and add OPs using "
-                    "`/operator manage_operators`.\n\n"
+                    "Manage Operators on your `/mrp directory view` card.\n\n"
                     "To update your realm listing, keep ]]Realm: XYZ[[ in your topic."
                 ),
                 inline=False,
@@ -934,9 +934,9 @@ class AdminRealmManagement(commands.GroupCog, name="realm"):
             )
             return
 
-        profile = database.RealmProfile.get_or_none(
-            database.RealmProfile.realm_name == realm_name
-        )
+        from utils.realm_profiles.__rp_logic import guild_realm_profile
+
+        profile = guild_realm_profile(guild, realm_name)
         if profile is None:
             await interaction.followup.send(
                 f"❌ Realm profile `{realm_name}` was not found.",

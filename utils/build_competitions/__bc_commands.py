@@ -1,6 +1,6 @@
 from __future__ import annotations
 from utils.core_features.__guild import feature_staff, guild_administrator, module_enabled, require_module
-from utils.admin.bot_management.__guild_settings import update_setting, notify_audit, notification_role
+from utils.admin.bot_management.__guild_settings import notification_role
 
 import datetime
 from typing import Optional
@@ -10,6 +10,7 @@ from discord import app_commands, ui
 from discord.ext import commands
 
 from utils.database import __database as database
+from utils.admin.bot_management.__bm_views import GuildConfigPanel
 from utils.helpers.__logging_module import get_log
 from . import __bc_logic as logic
 
@@ -85,10 +86,10 @@ class StartSeasonModal(ui.Modal, title="Start Build Season"):
         return dt
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        guild = interaction.guild
         if not await require_module(interaction, "build"):
             return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        guild = interaction.guild
         if guild is None or not (interaction.user.guild_permissions.manage_guild or feature_staff(guild, interaction.user, "build")):
             return await interaction.followup.send("Manage Server permission is required.", ephemeral=True)
 
@@ -208,38 +209,24 @@ class BuildCommands(commands.Cog):
 
     group = app_commands.Group(name="build", description="Build competition")
 
-    # ---- Configs ----
-
-    @group.command(name="config-set-forum", description="Select the Forum used for submissions & season posts")
-    @app_commands.check(lambda i: guild_administrator(i.guild, i.user))
-    async def config_set_forum(self, interaction: discord.Interaction, forum_channel: discord.ForumChannel):
-        await self.save_assignment(interaction, "channels", "submission_forum_id", forum_channel.id)
-
-    @group.command(name="config-set-announce", description="Set an announcements channel for cross-posts")
-    @app_commands.check(lambda i: guild_administrator(i.guild, i.user))
-    async def config_set_announce(self, interaction: discord.Interaction, channel: discord.TextChannel):
-        await self.save_assignment(interaction, "channels", "announce_channel_id", channel.id)
-
-    @group.command(name="config-set-announce-role", description="Set a role to ping for comp updates")
-    @app_commands.check(lambda i: guild_administrator(i.guild, i.user))
-    async def config_set_announce_role(self, interaction: discord.Interaction, role: discord.Role):
-        await self.save_assignment(interaction, "roles", "announce_role_id", role.id)
-
-    async def save_assignment(self, interaction, category, field, resource_id):
-        try:
-            changed = update_setting(interaction, category, field, str(resource_id))
-        except (ValueError, PermissionError) as exc:
-            await interaction.response.send_message(str(exc), ephemeral=True)
+    @group.command(name="manage", description="Manage build competition seasons and operations.")
+    @app_commands.guild_only()
+    async def manage(self, interaction: discord.Interaction):
+        if not can_manage_build(interaction):
+            await interaction.response.send_message("Build competition staff access is required.", ephemeral=True)
             return
-        await interaction.response.send_message("Assignment saved." if changed else "No change.", ephemeral=True)
-        if changed:
-            await notify_audit(interaction, category, field)
-
-    # ---- Start season (modal) ----
-    @group.command(name="start-season", description="Open a modal to start a new season")
-    @app_commands.check(lambda i: i.guild is not None and (i.user.guild_permissions.manage_guild or feature_staff(i.guild, i.user, "build")))
-    async def start_season(self, interaction: discord.Interaction):
-        await interaction.response.send_modal(StartSeasonModal(self.bot))
+        season = current_season(interaction.guild_id)
+        embed = discord.Embed(title="Build Competition")
+        if season:
+            theme = season.theme or "Untitled"
+            entries = database.BuildEntry.select().where(database.BuildEntry.season == season).count()
+            votes = database.BuildVote.select().where(database.BuildVote.season == season).count()
+            embed.description = f"**{theme}** · {season.status.title()}\nEntries: {entries} · Votes: {votes}"
+        else:
+            embed.description = "No competition season has been created."
+        await interaction.response.send_message(
+            embed=embed, view=BuildManagement(interaction, self), ephemeral=True,
+        )
 
     # ---- Submit entry (images required) ----
     @group.command(name="submit", description="Submit your build (anonymous)")
@@ -288,21 +275,6 @@ class BuildCommands(commands.Cog):
         )
 
     # ---- Post rules + reaction role ----
-    @group.command(
-        name="post-rules",
-        description="Post rules/parameters in a channel with a reaction role at the bottom.",
-    )
-    @app_commands.describe(
-        rules_channel="Channel to post the rules in",
-        forum_channel="Your central build forum channel",
-        discussion_channel="Channel for build competition discussion",
-        champion_role="Role awarded to winners (for mention in rules)",
-        template_image_1="Optional template image",
-        template_image_2="Optional template image",
-        max_images="Max images per submission (default 3)",
-        chunk_size="Default plot size (e.g., 2x2 chunks)",
-    )
-    @app_commands.check(lambda i: i.guild is not None and (i.user.guild_permissions.manage_guild or feature_staff(i.guild, i.user, "build")))
     async def post_rules(
         self,
         interaction: discord.Interaction,
@@ -321,7 +293,11 @@ class BuildCommands(commands.Cog):
             return await interaction.followup.send("❌ Use this in a server.", ephemeral=True)
 
         # Ensure notify role exists
-        notify_role = await _get_or_create_announce_role(guild)
+        cfg = _get_cfg(guild.id)
+        notify_role = notification_role(guild, cfg.announce_role_id) if cfg and cfg.announce_role_id else None
+        if notify_role is None:
+            await interaction.followup.send("Set a valid Build announcements role in /configure server.", ephemeral=True)
+            return
 
         # --- Embed 1: Rules ---
         e1 = discord.Embed(title="Build Competition Rules", color=discord.Color.blurple())
@@ -378,27 +354,12 @@ class BuildCommands(commands.Cog):
         except Exception as e:
             _log.info(f"Could not add reaction: {e}")
 
-        # Persist message id/role id if columns exist
-        cfg = _get_cfg(guild.id)
-        if cfg:
-            if hasattr(cfg, "reaction_message_id"):
-                cfg.reaction_message_id = str(notify_msg.id)
-            if hasattr(cfg, "rules_channel_id"):
-                cfg.rules_channel_id = str(rules_channel.id)
-            if hasattr(cfg, "discussion_channel_id"):
-                cfg.discussion_channel_id = str(discussion_channel.id)
-            if hasattr(cfg, "announce_role_id"):
-                cfg.announce_role_id = str(notify_role.id)
-            try:
-                cfg.save()
-            except Exception:
-                pass
+        cfg.reaction_message_id = str(notify_msg.id)
+        cfg.save(only=[database.BuildConfig.reaction_message_id])
 
         await interaction.followup.send(f"✅ Rules posted in {rules_channel.mention}.", ephemeral=True)
 
     # ---- Admin safety valve ----
-    @group.command(name="force-open-voting", description="Force voting to open and post the ballot")
-    @app_commands.check(lambda i: i.guild is not None and (i.user.guild_permissions.manage_guild or feature_staff(i.guild, i.user, "build")))
     async def force_open_voting(self, interaction: discord.Interaction):
         season = (
             database.BuildSeason.select()
@@ -411,10 +372,17 @@ class BuildCommands(commands.Cog):
         )
         if not season:
             return await interaction.response.send_message("No season in submissions.", ephemeral=True)
+        changed = database.BuildSeason.update(status="voting").where(
+            database.BuildSeason.id == season.id, database.BuildSeason.status == "submissions",
+            database.BuildSeason.guild_id == str(interaction.guild_id),
+        ).execute()
+        if not changed:
+            await interaction.response.send_message("Voting is already open.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
         season.status = "voting"
-        season.save()
         await logic.post_ballot(self.bot, interaction.guild, season)
-        await interaction.response.send_message("Voting opened and ballot posted.", ephemeral=True)
+        await interaction.followup.send("Voting opened and ballot posted.", ephemeral=True)
 
     # Listen for reaction-role add/remove
     @commands.Cog.listener()
@@ -460,6 +428,113 @@ class BuildCommands(commands.Cog):
                 await member.remove_roles(role, reason="Opt-out build comp notifications")
             except Exception:
                 pass
+
+
+def current_season(guild_id):
+    seasons = database.BuildSeason
+    return seasons.select().where(seasons.guild_id == str(guild_id)).order_by(seasons.id.desc()).first()
+
+
+def can_manage_build(interaction):
+    return (interaction.guild is not None and module_enabled(interaction.guild_id, "build")
+            and (interaction.user.guild_permissions.manage_guild or feature_staff(interaction.guild, interaction.user, "build")))
+
+
+class BuildManagement(ui.View):
+    def __init__(self, interaction, commands):
+        super().__init__(timeout=300)
+        self.actor_id = interaction.user.id
+        self.guild_id = interaction.guild_id
+        self.commands = commands
+        if not guild_administrator(interaction.guild, interaction.user):
+            self.remove_item(self.config)
+
+    async def interaction_check(self, interaction):
+        if (interaction.user.id == self.actor_id and interaction.guild_id == self.guild_id
+                and can_manage_build(interaction)):
+            return True
+        await interaction.response.send_message("Build competition staff access is required.", ephemeral=True)
+        return False
+
+    @ui.button(label="Start New Season")
+    async def start(self, interaction, button):
+        await interaction.response.send_modal(StartSeasonModal(self.commands.bot))
+
+    @ui.button(label="Publish Competition Rules")
+    async def rules(self, interaction, button):
+        await interaction.response.send_modal(BuildRulesOptions(self))
+
+    @ui.button(label="Open Voting Early")
+    async def voting(self, interaction, button):
+        await interaction.response.send_message(
+            "Close submissions and open voting now?", view=ConfirmEarlyVoting(self), ephemeral=True,
+        )
+
+    @ui.button(label="Competition Configuration")
+    async def config(self, interaction, button):
+        if not guild_administrator(interaction.guild, interaction.user):
+            await interaction.response.send_message("Guild administrator access is required.", ephemeral=True)
+            return
+        panel = GuildConfigPanel(interaction.guild, interaction.user.id, "Channels", "submission_forum_id")
+        await interaction.response.send_message(embed=panel.embed(), view=panel, ephemeral=True)
+
+
+class BuildRulesOptions(ui.Modal, title="Publish competition rules"):
+    max_images = ui.TextInput(label="Maximum submission images", default="3", max_length=2)
+    chunk_size = ui.TextInput(label="Default plot size in chunks", default="2x2", max_length=50)
+    champion = ui.Label(text="Champion role", component=ui.RoleSelect(min_values=0, required=False))
+    templates = ui.Label(text="World template images", component=ui.FileUpload(required=False, max_values=2))
+
+    def __init__(self, panel):
+        super().__init__()
+        self.panel = panel
+
+    async def on_submit(self, interaction):
+        if not await self.panel.interaction_check(interaction):
+            return
+        count = self.max_images.value.strip()
+        if not count.isascii() or not count.isdecimal() or not 1 <= int(count) <= 10:
+            await interaction.response.send_message("Enter a maximum of 1–10 images.", ephemeral=True)
+            return
+        guild = interaction.guild
+        cfg = _get_cfg(guild.id)
+        channels = []
+        for field, channel_type in (("rules_channel_id", discord.TextChannel),
+                                    ("submission_forum_id", discord.ForumChannel),
+                                    ("discussion_channel_id", discord.TextChannel)):
+            value = str(getattr(cfg, field, None) or "")
+            channel = guild.get_channel(int(value)) if value.isdecimal() else None
+            if not isinstance(channel, channel_type) or not channel.permissions_for(interaction.user).view_channel:
+                await interaction.response.send_message("Configure accessible Build rules, forum, and discussion channels in /configure server.", ephemeral=True)
+                return
+            channels.append(channel)
+        rules = channels[0]
+        bot_permissions = rules.permissions_for(guild.me)
+        if not (bot_permissions.view_channel and bot_permissions.send_messages and bot_permissions.embed_links
+                and rules.permissions_for(interaction.user).send_messages):
+            await interaction.response.send_message("The rules channel cannot be used to publish these rules.", ephemeral=True)
+            return
+        files = self.templates.component.values
+        if files and (not bot_permissions.attach_files or any(not (f.content_type or "").startswith("image/") for f in files)):
+            await interaction.response.send_message("Attach images only and check PortalBot's Attach Files permission.", ephemeral=True)
+            return
+        champion = next(iter(self.champion.component.values), None)
+        first, second = (list(files) + [None, None])[:2]
+        await self.panel.commands.post_rules(
+            interaction, *channels, champion, first, second, int(count), self.chunk_size.value,
+        )
+
+
+class ConfirmEarlyVoting(ui.View):
+    def __init__(self, panel):
+        super().__init__(timeout=60)
+        self.panel = panel
+
+    @ui.button(label="Open Voting", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction, button):
+        if await self.panel.interaction_check(interaction):
+            self.stop()
+            await self.panel.commands.force_open_voting(interaction)
 
 
 async def setup(bot: commands.Bot):

@@ -8,7 +8,7 @@ import discord
 
 from utils.core_features.__branding import BRAND_FIELDS
 from utils.core_features.__guild import (
-    DELEGABLE_MODULES, MODULES, discord_administrator, guild_administrator, module_available, module_enabled,
+    DELEGABLE_MODULES, MODULES, discord_administrator, guild_administrator, module_available, module_enabled, module_selected,
 )
 from utils.database.__database import BotData, BuildConfig, db
 from utils.database.__guild_models import (
@@ -53,6 +53,7 @@ CHANNELS = {
     "submission_forum_id": "Build submission forum",
     "announce_channel_id": "Build announcements",
     "discussion_channel_id": "Build discussion",
+    "rules_channel_id": "Build rules",
     "blocked_channels": "Channels excluded from XP",
 }
 ROLES = {"admin_role": "Guild administrator", "announce_role_id": "Build announcements"}
@@ -176,7 +177,7 @@ def channel_value(guild, config, field):
     if field == "audit_channel":
         row = preferences(guild.id)
         return row.audit_channel if row else None
-    if field in {"submission_forum_id", "announce_channel_id", "discussion_channel_id", "announce_role_id"}:
+    if field in {"submission_forum_id", "announce_channel_id", "discussion_channel_id", "rules_channel_id", "announce_role_id"}:
         row = BuildConfig.get_or_none(BuildConfig.guild_id == str(guild.id))
         return getattr(row, field, None)
     return getattr(config, field, None)
@@ -185,11 +186,13 @@ def channel_value(guild, config, field):
 def readiness(guild, config, module):
     if not module_available(guild.id, module):
         return "Unavailable", []
-    if not module_enabled(guild.id, module):
+    if not module_selected(guild.id, module):
         return "Disabled", []
     missing = [CHANNELS[field] for field in REQUIRED_CHANNELS.get(module, ())
                if not valid_channel(guild, field, channel_value(guild, config, field))]
-    return ("Setup required" if missing else "Operational"), missing
+    if missing:
+        return "Setup required", missing
+    return ("Operational" if module_enabled(guild.id, module) else "Ready to activate"), []
 
 
 def audit_value(category, field, value):
@@ -256,7 +259,7 @@ def write_setting(guild, config, category, field, value, feature):
             row, _ = GuildPreferences.get_or_create(
                 guild_id=gid, defaults={"legacy_defaults": True, "setup_step": 6}
             )
-        elif field in {"submission_forum_id", "announce_channel_id", "discussion_channel_id"}:
+        elif field in {"submission_forum_id", "announce_channel_id", "discussion_channel_id", "rules_channel_id"}:
             row, _ = BuildConfig.get_or_create(guild_id=gid)
         else:
             row = config
@@ -274,7 +277,7 @@ def write_setting(guild, config, category, field, value, feature):
             if value and not notification_role(guild, value):
                 raise ValueError("Choose a role the bot can assign without granting administrative access.")
     elif category == "modules" and field in MODULES and module_available(guild.id, field):
-        previous = module_enabled(guild.id, field)
+        previous = module_selected(guild.id, field)
         if field == "daily_questions":
             config.daily_question_enabled = value
             config.save(only=[BotData.daily_question_enabled])

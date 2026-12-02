@@ -1,12 +1,16 @@
 import discord
 from discord import app_commands
-from discord.ext import commands
 
 from utils.database import __database as database
 from utils.database.__database import RealmProfile
-from utils.core_features.__guild import discord_administrator
+from utils.core_features.__guild import (
+    discord_administrator, legacy_realm_guild, module_enabled, platform_administrator,
+)
+from utils.admin_mrp.__admin_realm_management import AdminRealmManagement
+from utils.admin_mrp.__operator_commands import OperatorCommands
 from utils.helpers.__logging_module import get_log
 from utils.realm_profiles.__rp_checkins import (
+    _checkin_month_bounds,
     current_checkin_month,
     display_checkin_month,
     get_checkin_status,
@@ -51,17 +55,33 @@ def _format_op_role(realm_profile: RealmProfile) -> str:
     return f"`{realm_profile.realm_name} OP`"
 
 
-class RealmProfileCommands(app_commands.Group, name="realm-profile"):
+async def directory_autocomplete(interaction: discord.Interaction, current: str):
+    if not legacy_realm_guild(interaction.guild_id) or not module_enabled(interaction.guild_id, "realm_profiles"):
+        return []
+    return (await realm_name_autocomplete(interaction, current))[:25]
+
+
+class RealmProfileCommands(app_commands.Group, name="directory", description="Realm directory"):
     def __init__(self, bot: commands.Bot):
         super().__init__()
         self.bot = bot
 
     @app_commands.command(name="view", description="View a Realm Profile")
-    @app_commands.autocomplete(realm_name=realm_name_autocomplete)
-    async def view(self, interaction: discord.Interaction, realm_name: str = None):
-        """View the details of a Realm Profile, as a card if possible, or fallback to embed."""
-        realm_name = realm_name or getattr(interaction.channel, "name", "")
-        realm_profile = guild_realm_profile(interaction.guild, realm_name)
+    @app_commands.autocomplete(realm=directory_autocomplete)
+    async def view(self, interaction: discord.Interaction, realm: str = None):
+        """View the Realm card, with an embed fallback."""
+        if not legacy_realm_guild(interaction.guild_id) or not module_enabled(interaction.guild_id, "realm_profiles"):
+            await deny(interaction)
+            return
+        if realm:
+            realm_profile = guild_realm_profile(interaction.guild, realm)
+        else:
+            realm_profile = guild_realm_profiles(interaction.guild).where(
+                RealmProfile.channel_id == str(interaction.channel_id), RealmProfile.archived == False,
+            ).first()
+            if realm_profile is None:
+                realm_profile = guild_realm_profile(interaction.guild, getattr(interaction.channel, "name", ""))
+        realm_name = realm_profile.realm_name if realm_profile else realm or "this channel"
 
         if not realm_profile:
             await interaction.response.send_message(
@@ -70,7 +90,7 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
             return
 
         try:
-            await interaction.response.defer()
+            await interaction.response.defer(ephemeral=True)
 
             from utils.realm_profiles.__rp_logic import generate_realm_profile_card
 
@@ -82,9 +102,7 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
                 file = discord.File(image_bytes, filename="realm_profile_card.png")
                 await interaction.followup.send(
                     file=file,
-                    view=create_realm_channel_link_view(
-                        realm_profile, interaction.guild_id
-                    ),
+                    view=DirectoryCard(interaction, self, realm_profile),
                     ephemeral=True,
                 )
 
@@ -97,12 +115,36 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
             embed = create_realm_embed(realm_profile)
             await interaction.followup.send(
                 embed=embed,
-                view=create_realm_channel_link_view(realm_profile, interaction.guild_id),
+                view=DirectoryCard(interaction, self, realm_profile),
                 ephemeral=True,
             )
 
-    @app_commands.command(name="edit", description="Edit a Realm Profile")
-    @app_commands.autocomplete(realm_name=realm_name_autocomplete)
+    @app_commands.command(name="apply", description="Apply to list your Realm in the directory.")
+    async def apply(self, interaction: discord.Interaction):
+        if legacy_realm_guild(interaction.guild_id) and module_enabled(interaction.guild_id, "realm_management"):
+            await AdminRealmManagement.apply_for_realm.callback(AdminRealmManagement(self.bot), interaction)
+        else:
+            await deny(interaction)
+
+    @app_commands.command(name="manage", description="Review and manage Realm directory listings.")
+    async def manage(self, interaction: discord.Interaction):
+        if not (legacy_realm_guild(interaction.guild_id) and
+                (directory_admin(interaction) or discord_administrator(interaction.guild, interaction.user))):
+            await deny(interaction)
+            return
+        await interaction.response.send_message(
+            pending_applications(interaction), view=DirectoryManagement(interaction, self), ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @app_commands.command(name="checkins", description="Manage monthly Realm check-ins.")
+    async def checkins(self, interaction: discord.Interaction):
+        if not checkin_admin(interaction):
+            await deny(interaction)
+            return
+        panel = CheckinManagement(interaction, self)
+        await self.checkin_status(interaction, panel=panel)
+
     async def open_realm_panel(self, interaction: discord.Interaction, realm_name: str):
         realm_profile = guild_realm_profile(interaction.guild, realm_name)
         if not realm_profile:
@@ -124,13 +166,6 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
             ephemeral=True,
         )
 
-    @app_commands.command(
-        name="assign-owner",
-        description="Assign the stored owner for a realm profile.",
-    )
-    @app_commands.autocomplete(realm_name=realm_name_autocomplete)
-    @app_commands.guild_only()
-    @app_commands.check(lambda i: discord_administrator(i.guild, i.user))
     async def assign_owner(
         self,
         interaction: discord.Interaction,
@@ -154,11 +189,6 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
             ephemeral=True,
         )
 
-    @app_commands.command(
-        name="checkin",
-        description="Fallback command to check in your realm for the current month.",
-    )
-    @app_commands.autocomplete(realm_name=realm_name_autocomplete)
     async def checkin(self, interaction: discord.Interaction, realm_name: str):
         realm_profile = guild_realm_profile(interaction.guild, realm_name)
         if not realm_profile:
@@ -196,16 +226,11 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
             ephemeral=True,
         )
 
-    @app_commands.command(
-        name="checkin-status",
-        description="Show realm monthly check-in status.",
-    )
-    @app_commands.guild_only()
-    @app_commands.check(lambda i: discord_administrator(i.guild, i.user))
     async def checkin_status(
         self,
         interaction: discord.Interaction,
         include_archived: bool = False,
+        panel=None,
     ):
         checkin_month = current_checkin_month()
         checked_in, missing = get_checkin_status(
@@ -251,20 +276,26 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
                 f"OP: {op_role} | Last: {last_seen} | By: {actor} | Method: {method}"
             )
 
-        for index, chunk in enumerate(_chunk_field_lines(detail_lines), start=1):
+        chunks = _chunk_field_lines(detail_lines)
+        start = 0
+        if panel:
+            panel.page_count = (len(chunks) + 3) // 4
+            panel.page = min(panel.page, panel.page_count - 1)
+            panel.previous.disabled = panel.page == 0
+            panel.following.disabled = panel.page + 1 == panel.page_count
+            start = panel.page * 4
+            embed.set_footer(text=f"Page {panel.page + 1} of {panel.page_count}")
+        for index, chunk in enumerate(chunks[start:start + 4], start=1):
             field_name = "Realm Details" if index == 1 else f"Realm Details {index}"
             embed.add_field(name=field_name, value=chunk, inline=False)
 
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        if panel and interaction.type is discord.InteractionType.component:
+            await interaction.response.edit_message(embed=embed, view=panel)
+        else:
+            await interaction.response.send_message(embed=embed, view=panel, ephemeral=True)
 
-    @app_commands.command(
-        name="reset-checkins",
-        description="Reset all realm monthly check-ins.",
-    )
-    @app_commands.guild_only()
-    @app_commands.check(lambda i: discord_administrator(i.guild, i.user))
-    async def reset_checkins(self, interaction: discord.Interaction):
-        checkin_month = current_checkin_month()
+    async def reset_checkins(self, interaction: discord.Interaction, checkin_month):
+        start, end = _checkin_month_bounds(checkin_month)
         with database.db.atomic():
             deleted = (
                 database.RealmCheckIn.delete()
@@ -275,7 +306,7 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
                 .execute()
             )
             RealmProfile.update(checkin=False, last_checkin_at=None).where(
-                guild_realm_scope(interaction.guild)
+                guild_realm_scope(interaction.guild), RealmProfile.last_checkin_at >= start, RealmProfile.last_checkin_at < end,
             ).execute()
         await interaction.response.send_message(
             f"✅ Reset {deleted} realm check-in record(s) for "
@@ -283,12 +314,6 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
             ephemeral=True,
         )
 
-    @app_commands.command(
-        name="post-checkin",
-        description="Post this month's realm check-in message now.",
-    )
-    @app_commands.guild_only()
-    @app_commands.check(lambda i: discord_administrator(i.guild, i.user))
     async def post_checkin(self, interaction: discord.Interaction, force: bool = False):
         if not interaction.guild:
             await interaction.response.send_message(
@@ -314,7 +339,7 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
         if messages is None:
             await interaction.followup.send(
                 "ℹ️ This month's check-in message has already been posted. "
-                "Run with `force: True` to post another one.",
+                "Choose Force Post to post another one.",
                 ephemeral=True,
             )
             return
@@ -328,7 +353,297 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
         )
 
 
-async def setup(bot: commands.Bot):
-    group = RealmProfileCommands(bot)
-    bot.tree.add_command(group)
-    _log.info("🧭 RealmProfileCommands slash group registered")
+async def deny(interaction):
+    await interaction.response.send_message("This Realm directory action is unavailable to you.", ephemeral=True)
+
+
+def checkin_admin(interaction):
+    return (legacy_realm_guild(interaction.guild_id) and module_enabled(interaction.guild_id, "realm_profiles")
+            and discord_administrator(interaction.guild, interaction.user))
+
+
+def directory_admin(interaction):
+    return (legacy_realm_guild(interaction.guild_id) and module_enabled(interaction.guild_id, "realm_management")
+            and platform_administrator(interaction.user.id))
+
+
+class DirectoryPanel(discord.ui.View):
+    def __init__(self, interaction, commands):
+        super().__init__(timeout=300)
+        self.actor_id = interaction.user.id
+        self.guild_id = interaction.guild_id
+        self.commands = commands
+
+    async def interaction_check(self, interaction):
+        if (interaction.user.id == self.actor_id and interaction.guild_id == self.guild_id
+                and legacy_realm_guild(self.guild_id)):
+            return True
+        await deny(interaction)
+        return False
+
+
+class DirectoryCard(DirectoryPanel):
+    def __init__(self, interaction, commands, realm):
+        super().__init__(interaction, commands)
+        self.realm_id = realm.entry_id
+        link = create_realm_channel_link_view(realm, self.guild_id)
+        if link:
+            button = link.children[0]
+            link.remove_item(button)
+            self.add_item(button)
+        if not has_realm_operator_role(interaction.user, realm.realm_name):
+            self.remove_item(self.edit)
+        if not user_can_checkin_realm(interaction.user, realm):
+            self.remove_item(self.checkin)
+        if operator_role(interaction, realm) is None:
+            self.remove_item(self.operators)
+
+    def realm(self, interaction):
+        return guild_realm_profiles(interaction.guild).where(
+            RealmProfile.entry_id == self.realm_id, RealmProfile.archived == False,
+        ).first()
+
+    async def interaction_check(self, interaction):
+        if not await super().interaction_check(interaction):
+            return False
+        if module_enabled(self.guild_id, "realm_profiles") and self.realm(interaction):
+            return True
+        await deny(interaction)
+        return False
+
+    @discord.ui.button(label="Edit Profile")
+    async def edit(self, interaction, button):
+        await self.commands.open_realm_panel(interaction, self.realm(interaction).realm_name)
+
+    @discord.ui.button(label="Check In")
+    async def checkin(self, interaction, button):
+        await self.commands.checkin(interaction, self.realm(interaction).realm_name)
+
+    @discord.ui.button(label="Manage Operators")
+    async def operators(self, interaction, button):
+        if operator_role(interaction, self.realm(interaction)) is None:
+            await deny(interaction)
+            return
+        await interaction.response.send_message(
+            "Select a member, then add or remove this Realm's operator role.",
+            view=RealmOperators(interaction, self), ephemeral=True,
+        )
+
+
+def operator_role(interaction, realm):
+    if (realm is None or not legacy_realm_guild(interaction.guild_id)
+            or not module_enabled(interaction.guild_id, "realm_management")):
+        return None
+    roles = interaction.user.roles
+    if not (any(role.name == "Realm OP" for role in roles) or platform_administrator(interaction.user.id, tier=1)):
+        return None
+    role_id = str(realm.op_role_id or "")
+    role = interaction.guild.get_role(int(role_id)) if role_id.isdecimal() and int(role_id) else None
+    if role is None:
+        role = discord.utils.get(interaction.guild.roles, name=f"{realm.realm_name} OP")
+    bot_member = interaction.guild.me
+    if (role is None or role not in roles or role.name == "Realm OP" or role.id == 683430456490065959
+            or role.managed or role.is_default() or role.permissions.administrator or role.permissions.manage_roles
+            or role.permissions.manage_guild or bot_member is None
+            or not bot_member.guild_permissions.manage_roles or role >= bot_member.top_role):
+        return None
+    return role
+
+
+class RealmOperators(DirectoryPanel):
+    def __init__(self, interaction, card):
+        super().__init__(interaction, card.commands)
+        self.card = card
+        self.member_id = None
+
+    @discord.ui.select(cls=discord.ui.UserSelect, placeholder="Choose a member")
+    async def member(self, interaction, select):
+        self.member_id = select.values[0].id
+        await interaction.response.defer()
+
+    @discord.ui.button(label="Add Operator")
+    async def add(self, interaction, button):
+        await self.change(interaction, "add")
+
+    @discord.ui.button(label="Remove Operator")
+    async def remove(self, interaction, button):
+        await self.change(interaction, "remove")
+
+    async def change(self, interaction, action):
+        role = operator_role(interaction, self.card.realm(interaction))
+        target = interaction.guild.get_member(self.member_id) if self.member_id else None
+        if (role is None or target is None or target.id == interaction.guild.owner_id
+                or target.top_role >= interaction.guild.me.top_role):
+            await deny(interaction)
+            return
+        await OperatorCommands.manage_operators.callback(
+            OperatorCommands(interaction.client), interaction, action, target, role=role,
+        )
+
+
+class CheckinManagement(DirectoryPanel):
+    def __init__(self, interaction, commands):
+        super().__init__(interaction, commands)
+        self.include_archived = False
+        self.page = 0
+        self.page_count = 1
+
+    async def interaction_check(self, interaction):
+        if not await super().interaction_check(interaction):
+            return False
+        if checkin_admin(interaction):
+            return True
+        await deny(interaction)
+        return False
+
+    @discord.ui.button(label="Include Archived")
+    async def archived(self, interaction, button):
+        self.include_archived = not self.include_archived
+        self.page = 0
+        button.label = "Hide Archived" if self.include_archived else "Include Archived"
+        await self.commands.checkin_status(interaction, self.include_archived, panel=self)
+
+    @discord.ui.button(label="Post Announcement")
+    async def announce(self, interaction, button):
+        await self.commands.post_checkin(interaction)
+
+    @discord.ui.button(label="Force Post")
+    async def force(self, interaction, button):
+        await self.commands.post_checkin(interaction, force=True)
+
+    @discord.ui.button(label="Previous", row=1)
+    async def previous(self, interaction, button):
+        self.page = max(0, self.page - 1)
+        await self.commands.checkin_status(interaction, self.include_archived, panel=self)
+
+    @discord.ui.button(label="Next", row=1)
+    async def following(self, interaction, button):
+        self.page = min(self.page_count - 1, self.page + 1)
+        await self.commands.checkin_status(interaction, self.include_archived, panel=self)
+
+    @discord.ui.button(label="Reset Current Month", style=discord.ButtonStyle.danger)
+    async def reset(self, interaction, button):
+        month = current_checkin_month()
+        await interaction.response.send_message(
+            f"Reset check-ins for {display_checkin_month(month)}?",
+            view=ConfirmMonthReset(interaction, self.commands, month), ephemeral=True,
+        )
+
+
+class ConfirmMonthReset(DirectoryPanel):
+    def __init__(self, interaction, commands, month):
+        super().__init__(interaction, commands)
+        self.month = month
+
+    @discord.ui.button(label="Confirm Reset", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction, button):
+        if not checkin_admin(interaction) or current_checkin_month() != self.month:
+            await deny(interaction)
+            return
+        self.stop()
+        await self.commands.reset_checkins(interaction, self.month)
+
+
+def pending_applications(interaction):
+    if not directory_admin(interaction):
+        return "Select a directory action."
+    apps = database.RealmApplications
+    rows = apps.select().where(apps.approval == False).order_by(apps.entry_id).limit(12)
+    lines = [f"#{row.entry_id} · {row.realm_name[:100]} · {row.discord_name[:45]}" for row in rows]
+    return "Pending applications\n" + ("\n".join(lines) or "None.")
+
+
+class DirectoryManagement(DirectoryPanel):
+    def __init__(self, interaction, commands):
+        super().__init__(interaction, commands)
+        if not directory_admin(interaction):
+            for item in (self.approve, self.archive, self.sync_ids):
+                self.remove_item(item)
+        if not discord_administrator(interaction.guild, interaction.user):
+            self.remove_item(self.assign)
+
+    @discord.ui.button(label="Approve Application")
+    async def approve(self, interaction, button):
+        if directory_admin(interaction):
+            await interaction.response.send_modal(DirectoryAction(self, "Approve Application", "Application number"))
+        else:
+            await deny(interaction)
+
+    @discord.ui.button(label="Archive Listing", style=discord.ButtonStyle.danger)
+    async def archive(self, interaction, button):
+        if directory_admin(interaction):
+            await interaction.response.send_modal(DirectoryAction(self, "Archive Listing", "Realm name"))
+        else:
+            await deny(interaction)
+
+    @discord.ui.button(label="Sync Channel and Role IDs")
+    async def sync_ids(self, interaction, button):
+        if directory_admin(interaction):
+            cog = AdminRealmManagement(interaction.client)
+            await cog.sync_realm_ids.callback(cog, interaction)
+        else:
+            await deny(interaction)
+
+    @discord.ui.button(label="Assign Owner")
+    async def assign(self, interaction, button):
+        if checkin_admin(interaction):
+            await interaction.response.send_modal(DirectoryAction(self, "Assign Owner", "Realm name"))
+        else:
+            await deny(interaction)
+
+
+class DirectoryAction(discord.ui.Modal):
+    def __init__(self, panel, action, label):
+        super().__init__(title=action)
+        self.panel = panel
+        self.action = action
+        self.target = discord.ui.TextInput(label=label, max_length=100)
+        self.add_item(self.target)
+        if action == "Assign Owner":
+            self.owner = discord.ui.TextInput(label="New owner's Discord ID", max_length=22)
+            self.add_item(self.owner)
+
+    async def on_submit(self, interaction):
+        if not await self.panel.interaction_check(interaction):
+            return
+        target = self.target.value.strip()
+        if self.action == "Assign Owner":
+            owner_id = self.owner.value.strip()
+            owner = interaction.guild.get_member(int(owner_id)) if owner_id.isdecimal() else None
+            if not checkin_admin(interaction) or owner is None:
+                await deny(interaction)
+                return
+            await self.panel.commands.assign_owner(interaction, target, owner)
+            return
+        if not directory_admin(interaction):
+            await deny(interaction)
+            return
+        if self.action == "Approve Application":
+            if not target.isdecimal() or len(target) > 10:
+                await interaction.response.send_message("Enter a valid application number.", ephemeral=True)
+                return
+            cog = AdminRealmManagement(interaction.client)
+            await cog.approve_realm.callback(cog, interaction, int(target))
+            return
+        if guild_realm_profile(interaction.guild, target) is None:
+            await interaction.response.send_message("Active Realm listing not found.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            f"Archive {discord.utils.escape_markdown(target)}?",
+            view=ConfirmArchive(interaction, self.panel.commands, target), ephemeral=True,
+        )
+
+
+class ConfirmArchive(DirectoryPanel):
+    def __init__(self, interaction, commands, target):
+        super().__init__(interaction, commands)
+        self.target = target
+
+    @discord.ui.button(label="Confirm Archive", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction, button):
+        if not directory_admin(interaction) or guild_realm_profile(interaction.guild, self.target) is None:
+            await deny(interaction)
+            return
+        self.stop()
+        cog = AdminRealmManagement(interaction.client)
+        await cog.archive_realm.callback(cog, interaction, self.target)

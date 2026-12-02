@@ -21,20 +21,19 @@ MODULES = {
 }
 DELEGABLE_MODULES = {"profile", "daily_questions", "build", "rules", "levels", "moderation"}
 COMMAND_MODULES = {
-    "daily-question": "daily_questions", "build": "build", "levels": "levels",
-    "profile": "profile", "realm-profile": "realm_profiles", "realm": "realm_management",
-    "operator": "realm_management", "rules": "rules", "banned-list": "moderation",
+    "questions": "daily_questions", "build": "build", "levels": "levels",
+    "profile": "profile", "rules": "rules",
 }
 
 
 def module_available(guild_id, module):
     return (
         guild_id is not None and module in MODULES
-        and (module not in {"moderation", "realm_management"} or legacy_realm_guild(guild_id))
+        and (module not in {"moderation", "realm_management", "realm_profiles"} or legacy_realm_guild(guild_id))
     )
 
 
-def module_enabled(guild_id, module):
+def module_selected(guild_id, module):
     if not module_available(guild_id, module):
         return False
     config = guild_config(guild_id)
@@ -49,6 +48,13 @@ def module_enabled(guild_id, module):
         return row.enabled
     preferences = GuildPreferences.get_or_none(GuildPreferences.guild_id == str(guild_id))
     return preferences is None or preferences.legacy_defaults
+
+
+def module_enabled(guild_id, module):
+    if not module_selected(guild_id, module):
+        return False
+    prefs = GuildPreferences.get_or_none(GuildPreferences.guild_id == str(guild_id))
+    return prefs is None or prefs.legacy_defaults or prefs.setup_step >= 6
 
 
 async def require_module(interaction, module):

@@ -1,8 +1,8 @@
 import discord
 from discord import app_commands
 from utils.database import __database as database
-from utils.core_features.__guild import feature_staff, guild_administrator, platform_administrator
-from utils.admin.bot_management.__guild_settings import update_setting, notify_audit
+from utils.core_features.__guild import feature_staff, module_enabled, platform_administrator
+from utils.core_features.__branding import brand_embed
 from utils.helpers.__logging_module import get_log
 
 from .__rules_logic import update_rule_embed
@@ -97,40 +97,21 @@ class RulesCommands(app_commands.Group):
             _log.error(f"Autocomplete rule number failed: {e}", exc_info=True)
             return []
 
-    @app_commands.command(name="list", description="List all server rules.")
-    async def list_rules(self, interaction: discord.Interaction):
-        rules = (
-            database.Rule.select()
-            .where(database.Rule.guild_id == str(interaction.guild_id))
-            .order_by(database.Rule.category, database.Rule.number)
-        )
+    @app_commands.command(name="view", description="Browse this server's rules.")
+    @app_commands.guild_only()
+    async def view(self, interaction: discord.Interaction):
+        panel = RulesPanel(interaction, self, staff=False)
+        await interaction.response.send_message(embed=panel.embed(), view=panel, ephemeral=True)
 
-        if not rules.exists():
-            await interaction.response.send_message(
-                "No rules configured yet.", ephemeral=True
-            )
+    @app_commands.command(name="manage", description="Add, edit, remove, and preview server rules.")
+    @app_commands.guild_only()
+    async def manage(self, interaction: discord.Interaction):
+        if not can_manage_rules(interaction):
+            await interaction.response.send_message("Rules staff access is required.", ephemeral=True)
             return
+        panel = RulesPanel(interaction, self, staff=True)
+        await interaction.response.send_message(embed=panel.embed(), view=panel, ephemeral=True)
 
-        embed = discord.Embed(
-            title="Server Rules",
-            color=discord.Color.blurple(),
-        )
-
-        categories = {}
-        for rule in rules:
-            categories.setdefault(rule.category, []).append((rule.number, rule.text))
-
-        for category, rule_list in categories.items():
-            value = "\n".join([f"**{num}.** {text}" for num, text in rule_list])
-            embed.add_field(name=category, value=value, inline=False)
-
-        await interaction.response.send_message(embed=embed)
-
-    @app_commands.command(name="add", description="Add a rule to the server.")
-    @app_commands.describe(
-        category="The category for this rule", text="The text of the rule"
-    )
-    @app_commands.check(lambda i: feature_staff(i.guild, i.user, "rules") or platform_administrator(i.user.id, tier=2))
     async def add_rule(
         self, interaction: discord.Interaction, category: str, text: str
     ):
@@ -155,13 +136,6 @@ class RulesCommands(app_commands.Group):
         )
         await update_rule_embed(interaction.guild)
 
-    @app_commands.command(
-        name="remove", description="Remove a rule by number and category."
-    )
-    @app_commands.describe(
-        category="The category of the rule", number="The number of the rule to remove"
-    )
-    @app_commands.check(lambda i: feature_staff(i.guild, i.user, "rules") or platform_administrator(i.user.id, tier=2))
     async def remove_rule(
         self, interaction: discord.Interaction, category: str, number: int
     ):
@@ -200,13 +174,6 @@ class RulesCommands(app_commands.Group):
         )
         await update_rule_embed(interaction.guild)
 
-    @app_commands.command(name="edit", description="Edit a rule's text.")
-    @app_commands.describe(
-        category="The category of the rule",
-        number="The rule number",
-        new_text="The new rule text",
-    )
-    @app_commands.check(lambda i: feature_staff(i.guild, i.user, "rules") or platform_administrator(i.user.id, tier=2))
     async def edit_rule(
         self,
         interaction: discord.Interaction,
@@ -235,34 +202,148 @@ class RulesCommands(app_commands.Group):
         )
         await update_rule_embed(interaction.guild)
 
-    @app_commands.command(
-        name="set_channel", description="Set the channel to post server rules."
-    )
-    @app_commands.check(lambda i: guild_administrator(i.guild, i.user))
-    async def set_rule_channel(
-        self, interaction: discord.Interaction, channel: discord.TextChannel
-    ):
-        try:
-            await interaction.response.defer(ephemeral=True)
-            changed = update_setting(interaction, "channels", "rule_channel", str(channel.id))
-            if changed:
-                await notify_audit(interaction, "channels", "rule_channel")
+def can_manage_rules(interaction):
+    return feature_staff(interaction.guild, interaction.user, "rules") or platform_administrator(interaction.user.id, tier=2)
 
-            await update_rule_embed(interaction.guild)
-            await interaction.followup.send(
-                f"✅ Rule channel set to {channel.mention} and rules posted.",
-                ephemeral=True,
+
+class RulesPanel(discord.ui.View):
+    def __init__(self, interaction, commands, *, staff):
+        super().__init__(timeout=300)
+        self.actor_id = interaction.user.id
+        self.guild_id = interaction.guild_id
+        self.commands = commands
+        self.staff = staff
+        self.page = 0
+        self.current = None
+        self.rules = list(database.Rule.select().where(database.Rule.guild_id == str(self.guild_id))
+                          .order_by(database.Rule.category, database.Rule.number))
+        if not staff:
+            for item in (self.add, self.edit, self.remove, self.preview):
+                self.remove_item(item)
+        self.refresh()
+
+    def refresh(self):
+        start = self.page * 25
+        window = self.rules[start:start + 25]
+        if self.current not in window:
+            self.current = window[0] if window else None
+        self.rule.options = [
+            discord.SelectOption(label=f"{rule.category} · Rule {rule.number}"[:100], value=str(rule.id),
+                                 default=rule.id == self.current.id)
+            for rule in window
+        ] or [discord.SelectOption(label="No rules", value="none")]
+        self.rule.disabled = not window
+        self.previous.disabled = self.page == 0
+        self.following.disabled = start + 25 >= len(self.rules)
+        self.edit.disabled = self.current is None
+        self.remove.disabled = self.current is None
+        self.preview.disabled = self.current is None
+
+    def embed(self):
+        rule = self.current
+        embed = discord.Embed(
+            title=f"{rule.category} · Rule {rule.number}"[:256] if rule else "Server Rules",
+            description=rule.text[:4096] if rule else "No rules are configured.",
+        )
+        return brand_embed(embed, self.guild_id, "rules")
+
+    async def interaction_check(self, interaction):
+        if (interaction.user.id == self.actor_id and interaction.guild_id == self.guild_id
+                and module_enabled(self.guild_id, "rules") and (not self.staff or can_manage_rules(interaction))):
+            return True
+        await interaction.response.send_message("This rules panel is unavailable to you.", ephemeral=True)
+        return False
+
+    @discord.ui.select(placeholder="Select a category and rule")
+    async def rule(self, interaction, select):
+        self.current = next(rule for rule in self.rules if str(rule.id) == select.values[0])
+        self.refresh()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    @discord.ui.button(label="Previous")
+    async def previous(self, interaction, button):
+        self.page = max(0, self.page - 1)
+        self.refresh()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    @discord.ui.button(label="Next")
+    async def following(self, interaction, button):
+        self.page = min((len(self.rules) - 1) // 25, self.page + 1)
+        self.refresh()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    @discord.ui.button(label="Add Rule", row=2)
+    async def add(self, interaction, button):
+        await interaction.response.send_modal(RuleEdit(self))
+
+    @discord.ui.button(label="Edit Rule", row=2)
+    async def edit(self, interaction, button):
+        if self.current:
+            await interaction.response.send_modal(RuleEdit(self, self.current))
+
+    @discord.ui.button(label="Remove Rule", style=discord.ButtonStyle.danger, row=2)
+    async def remove(self, interaction, button):
+        if self.current:
+            await interaction.response.send_message(
+                f"Remove rule {self.current.number} from {self.current.category}?",
+                view=ConfirmRuleRemoval(self, self.current), ephemeral=True,
             )
 
-        except (ValueError, PermissionError) as exc:
-            await interaction.followup.send(str(exc), ephemeral=True)
-        except Exception as e:
-            _log.error(
-                f"Error setting rule channel and posting embed: {e}", exc_info=True
-            )
-            await interaction.followup.send(
-                "❌ Failed to set rule channel.", ephemeral=True
-            )
+    @discord.ui.button(label="Preview Rule", row=2)
+    async def preview(self, interaction, button):
+        await interaction.response.send_message(embed=self.embed(), ephemeral=True)
+
+
+def current_rule(panel, rule):
+    return database.Rule.get_or_none(database.Rule.id == rule.id, database.Rule.guild_id == str(panel.guild_id))
+
+
+class RuleEdit(discord.ui.Modal):
+    def __init__(self, panel, rule=None):
+        super().__init__(title="Edit Rule" if rule else "Add Rule")
+        self.panel = panel
+        self.rule = rule
+        if rule is None:
+            self.category = discord.ui.TextInput(label="Category", max_length=100)
+            self.add_item(self.category)
+        self.text = discord.ui.TextInput(label="Rule", max_length=4000, style=discord.TextStyle.paragraph,
+                                        default=rule.text[:4000] if rule else None)
+        self.add_item(self.text)
+
+    async def on_submit(self, interaction):
+        if not await self.panel.interaction_check(interaction):
+            return
+        if self.rule is None:
+            await self.panel.commands.add_rule(interaction, self.category.value.strip(), self.text.value)
+            return
+        rule = current_rule(self.panel, self.rule)
+        if rule is None or rule.text != self.rule.text:
+            await interaction.response.send_message("This rule changed. Reopen the rules panel.", ephemeral=True)
+            return
+        await self.panel.commands.edit_rule(interaction, rule.category, rule.number, self.text.value)
+
+
+class ConfirmRuleRemoval(discord.ui.View):
+    def __init__(self, panel, rule):
+        super().__init__(timeout=60)
+        self.panel = panel
+        self.rule = rule
+        self.used = False
+
+    @discord.ui.button(label="Remove Rule", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction, button):
+        if not await self.panel.interaction_check(interaction):
+            return
+        if self.used:
+            await interaction.response.send_message("This confirmation was already used.", ephemeral=True)
+            return
+        self.used = True
+        self.stop()
+        rule = current_rule(self.panel, self.rule)
+        if rule is None or rule.text != self.rule.text:
+            await interaction.response.send_message("This rule changed. Reopen the rules panel.", ephemeral=True)
+            return
+        await self.panel.commands.remove_rule(interaction, rule.category, rule.number)
 
 
 async def setup(bot: discord.Client):

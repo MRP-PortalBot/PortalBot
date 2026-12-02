@@ -36,12 +36,8 @@ _log = get_log(__name__)
 EXTENSIONS = (
     "utils.admin.bot_management.__bm_bootstrap",
     "utils.admin.bot_management.__bm_listeners",
-    "jishaku",
     "utils.admin.admin_core.admin_main",
     "utils.admin.bot_management.bm_main",
-    "utils.admin.diagnostics.debug_main",
-    "utils.admin_mrp.admin_mrp_main",
-    "utils.banned_list.bl_main",
     "utils.build_competitions.bc_main",
     "utils.core_features.cf_main",
     "utils.daily_questions.dq_main",
@@ -50,6 +46,7 @@ EXTENSIONS = (
     "utils.profile.profile_main",
     "utils.realm_profiles.rp_main",
     "utils.rules.rules_main",
+    "utils.admin_mrp.commands",
 )
 
 
@@ -94,7 +91,7 @@ class PortalBot(commands.Bot):
             status=discord.Status.online,
             activity=discord.Activity(
                 type=discord.ActivityType.watching,
-                name=f"over the Portal! | {DEFAULT_PREFIX}help",
+                name="over the Portal! | /help",
             ),
         )
         self.help_command = None
@@ -117,7 +114,7 @@ class PortalBot(commands.Bot):
 
     async def on_command(self, ctx: commands.Context):
         # Keep your deprecation redirect for legacy prefix commands
-        bypass = {"sync", "ping", "kill", "jsk", "py", "jishaku"}
+        bypass = {"sync"}
         if ctx.command and ctx.command.name in bypass:
             return
         if ctx.command:

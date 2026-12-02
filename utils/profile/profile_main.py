@@ -16,3 +16,7 @@ async def setup(bot: commands.Bot):
     # Register persistent views (if needed in the future)
 
     _log.info("✅ Profile system initialized (commands, tasks, views).")
+
+
+async def teardown(bot):
+    await __profile_commands.teardown(bot)

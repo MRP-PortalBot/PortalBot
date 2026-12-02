@@ -4,7 +4,7 @@ import json
 import discord
 
 from utils.core_features.__branding import BRAND_FIELDS, brand_embed, resolve_branding
-from utils.core_features.__guild import DELEGABLE_MODULES, MODULES, guild_administrator, guild_config, module_available, module_enabled
+from utils.core_features.__guild import DELEGABLE_MODULES, MODULES, guild_administrator, guild_config, legacy_realm_guild, module_available, module_selected
 from utils.database.__guild_models import GuildBranding, GuildRoleGrant
 from utils.helpers.__logging_module import get_log
 from utils.profile.__community_card import (
@@ -19,8 +19,9 @@ from .__guild_settings import (
 
 _log = get_log(__name__)
 SECTIONS = ("Overview", "General", "Branding", "Permissions", "Channels", "Roles", "Modules", "Community Profiles", "Integrations")
-WIZARD = ("General", "Roles", "Branding", "Modules", "Channels", "Overview")
-STAGES = ("Community identity", "Administrator role", "Branding", "Optional modules", "Assignments", "Review")
+WIZARD = ("Overview", "Branding", "Permissions", "Modules", "Channels", "Overview")
+MRP_CHANNEL_FIELDS = {"bannedlist_response_channel", "realm_channel_response", "monthly_checkin_channel"}
+STAGES = ("Welcome and permissions", "Community identity and branding", "Staff roles", "Optional modules", "Channel assignments", "Review")
 
 
 class PanelSelect(discord.ui.Select):
@@ -129,17 +130,20 @@ class GuildConfigPanel(discord.ui.View):
         self.prefs = preferences(guild.id)
         self.step = self.prefs.setup_step if self.prefs else 6
         self.add_item(PanelSelect(self, [(s, s) for s in SECTIONS], section, self.navigate))
+        available_modules = [(key, label) for key, label in MODULES.items() if module_available(guild.id, key)]
+        channel_fields = {key: label for key, label in CHANNELS.items()
+                          if legacy_realm_guild(guild.id) or key not in MRP_CHANNEL_FIELDS}
         fields = {
             "General": GENERAL, "Branding": {**BRAND_FIELDS, "nickname": "Bot nickname (guild-wide)"},
-            "Channels": CHANNELS, "Roles": ROLES,
+            "Channels": channel_fields, "Roles": ROLES,
             "Permissions": {key: label for key, label in MODULES.items() if key in DELEGABLE_MODULES and module_available(guild.id, key)},
-            "Modules": MODULES, "Community Profiles": CARD_OPTIONS,
+            "Modules": dict(available_modules), "Community Profiles": CARD_OPTIONS,
         }
         if section in fields:
             settings_row = 2 if section == "Branding" else 1
             self.add_item(PanelSelect(self, fields[section].items(), "Select a setting", self.select_field, row=settings_row))
         if section == "Branding":
-            choices = [("guild", "Guild defaults"), ("utility", "Utility"), *MODULES.items()]
+            choices = [("guild", "Guild defaults"), ("utility", "Utility"), *available_modules]
             self.add_item(PanelSelect(
                 self, choices, "Apply branding to", self.select_feature, row=1, selected=self.feature or "guild",
             ))
@@ -159,7 +163,7 @@ class GuildConfigPanel(discord.ui.View):
             elif section in {"Roles", "Permissions"}:
                 self.add_item(RolePicker(self))
             elif section == "Modules" and module_available(guild.id, field):
-                self.add_item(PanelButton("Disable" if module_enabled(guild.id, field) else "Enable", self.toggle))
+                self.add_item(PanelButton("Disable" if module_selected(guild.id, field) else "Enable", self.toggle))
         if self.step < 6:
             if wizard:
                 self.add_item(PanelButton("Finish setup" if self.step == 5 else "Continue setup", self.next_step,
@@ -217,12 +221,30 @@ class GuildConfigPanel(discord.ui.View):
             description = f"Setup step {self.step + 1}/6 · {STAGES[self.step]}\nChanges save as you go. Optional settings can be skipped."
         embed = discord.Embed(title=f"Guild configuration · {self.section}", description=description or None,
                               color=discord.Color.blurple())
+        if self.wizard and self.step == 0 and self.section == "Overview":
+            bot_member = self.guild.me
+            missing = []
+            if bot_member is not None:
+                permissions = bot_member.guild_permissions
+                missing = [label for name, label in (
+                    ("send_messages", "Send Messages"), ("embed_links", "Embed Links"),
+                    ("manage_roles", "Manage Roles"),
+                ) if not getattr(permissions, name)]
+                if bot_member.top_role.is_default():
+                    missing.append("A bot role above any roles it will manage")
+            embed.add_field(name="PortalBot permissions", value=", ".join(missing) or "Review channel permissions when assigning optional modules.", inline=False)
+        if self.wizard and self.section == "Branding":
+            embed.add_field(name="Community information", value="Use General to set the community name, description, and invite.", inline=False)
+        if self.wizard and self.section == "Permissions":
+            embed.add_field(name="Administrator role", value="Use Roles to assign a server-wide administrator role. Use Permissions to assign staff roles for individual features.", inline=False)
         if self.section in {"Overview", "Modules"}:
             embed.add_field(name="Community", value=self.config.server_name or self.guild.name, inline=False)
             if self.section == "Overview":
                 embed.add_field(name="Setup", value="Complete" if self.step >= 6 else STAGES[self.step])
             states = []
             for key, label in MODULES.items():
+                if not module_available(self.guild.id, key):
+                    continue
                 state, missing = readiness(self.guild, self.config, key)
                 states.append(f"**{label}** · {state}" + (f" ({', '.join(missing)})" if missing else ""))
             embed.add_field(name="Community modules", value="\n".join(states), inline=False)
@@ -246,6 +268,8 @@ class GuildConfigPanel(discord.ui.View):
         elif self.section == "Channels":
             lines = []
             for field, label in CHANNELS.items():
+                if field in MRP_CHANNEL_FIELDS and not legacy_realm_guild(self.guild.id):
+                    continue
                 value = channel_value(self.guild, self.config, field)
                 if field == "blocked_channels":
                     lines.append(f"**{label}** · " + (str(value)[:150] if value else "Unassigned"))
@@ -292,7 +316,7 @@ class GuildConfigPanel(discord.ui.View):
         await self.redraw(interaction, field=self.field, feature="" if feature == "guild" else feature)
 
     async def preview_community_card(self, interaction):
-        if not module_enabled(interaction.guild_id, "profile"):
+        if not module_selected(interaction.guild_id, "profile"):
             await interaction.response.send_message("Enable Player profiles to preview the card.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -326,7 +350,7 @@ class GuildConfigPanel(discord.ui.View):
         await self.save(interaction, None)
 
     async def toggle(self, interaction):
-        await self.save(interaction, not module_enabled(interaction.guild_id, self.field))
+        await self.save(interaction, not module_selected(interaction.guild_id, self.field))
 
     async def resume(self, interaction):
         if self.step < 6:
@@ -339,7 +363,7 @@ class GuildConfigPanel(discord.ui.View):
         field = field or self.field
         category = category or ("general" if field == "nickname" else self.section.lower())
         if value is None and category in {"roles", "channels"} and field not in {
-            "audit_channel", "submission_forum_id", "announce_role_id", "announce_channel_id", "discussion_channel_id"
+            "audit_channel", "submission_forum_id", "announce_role_id", "announce_channel_id", "discussion_channel_id", "rules_channel_id"
         }:
             value = "0"
         try:

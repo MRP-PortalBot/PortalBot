@@ -9,6 +9,8 @@ from tatsu.wrapper import ApiWrapper
 from utils.database import __database as database
 from utils.helpers.__logging_module import get_log
 from utils.core_features.__common import calculate_level
+from utils.admin.bot_management.__guild_settings import notification_role
+from utils.database.__guild_models import GuildRoleGrant
 
 _log = get_log(__name__)
 
@@ -111,6 +113,11 @@ async def create_and_order_roles(guild: discord.Guild):
         if not role:
             _log.info(f"Creating role '{role_name}' with color #{hex_color}")
             role = await guild.create_role(name=role_name, color=role_color)
+        elif (notification_role(guild, role.id) is None
+              or GuildRoleGrant.select().where(GuildRoleGrant.guild_id == str(guild.id),
+                                               GuildRoleGrant.role_id == str(role.id)).exists()):
+            _log.warning("Skipping role %s as a level reward because it is privileged or unassignable.", role.id)
+            continue
         elif role.color.value != role_color.value:
             _log.info(f"Updating color for '{role_name}' to #{hex_color}")
             await role.edit(color=role_color)

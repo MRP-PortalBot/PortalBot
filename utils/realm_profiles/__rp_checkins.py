@@ -227,7 +227,7 @@ async def build_monthly_checkin_embed(
         title=title,
         description=(
             "Realm admins: react to this message with your realm emoji to check in "
-            "for the month. You can also use `/realm-profile checkin` as a fallback."
+            "for the month. You can also use Check In on your `/mrp directory view` card."
         ),
         color=discord.Color.blurple(),
     )

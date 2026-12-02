@@ -422,7 +422,7 @@ async def _notify_error(
 
 
 async def on_command_(bot: "PortalBot", ctx: commands.Context):
-    bypass_commands = {"sync", "ping", "kill", "jsk", "py", "jishaku"}
+    bypass_commands = {"sync"}
     _log.info(f"User {ctx.author} invoked command: {ctx.command.name}")
     if ctx.command.name in bypass_commands:
         return

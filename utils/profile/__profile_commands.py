@@ -2,7 +2,6 @@
 import asyncio
 import re
 import time
-from typing import Literal
 
 import discord
 import httpx
@@ -11,9 +10,10 @@ from discord.ext import commands
 
 from utils.core_features.__branding import brand_embed, resolve_branding
 from utils.core_features.__guild import (
-    discord_administrator, feature_staff, guild_member, module_enabled, platform_administrator,
+    discord_administrator, feature_staff, guild_member, legacy_realm_guild, module_enabled, platform_administrator,
 )
 from utils.database.__database import PortalbotProfile
+from utils.helpers.__logging_module import get_log
 from utils.database.__profile_models import GuildProfile, MinecraftConflict, MinecraftHistory, ProfileMembership, utc_now
 
 from . import __profile_service as service
@@ -22,6 +22,7 @@ from .__profile_logic import generate_profile_card, render_section_card
 from .__community_card import generate_community_card
 from .__profile_views import open_realm_selection_panel
 
+_log = get_log(__name__)
 VERIFICATION_SESSIONS = {}
 VERIFICATION_LIMIT = 20
 
@@ -171,7 +172,7 @@ class ConfirmProfileAction(discord.ui.View):
     async def interaction_check(self, interaction):
         return await guard(
             interaction, actor_id=self.actor_id, guild_id=self.guild_id,
-            sensitive=self.action == "reset",
+            sensitive=self.action in {"reset", "restore"},
         )
 
     @discord.ui.button(label="Confirm", style=discord.ButtonStyle.danger)
@@ -181,9 +182,13 @@ class ConfirmProfileAction(discord.ui.View):
             result = service.unlink(self.player, self.version)
             if result == "Minecraft account unlinked.":
                 await cancel_verification(self.actor_id)
-        else:
+        elif self.action == "reset":
             result = service.change_community(
                 self.profile, self.actor_id, "reset", community=self.profile.community,
+            )
+        else:
+            result = service.change_community(
+                self.profile, self.actor_id, "restore", expected_reset=self.profile.reset_at,
             )
         await interaction.response.edit_message(content=result, view=None)
 
@@ -320,6 +325,8 @@ class ProfilePanel(discord.ui.View):
             self.remove_item(self.edit)
             self.remove_item(self.unlink)
             self.remove_item(self.consoles)
+        if not legacy_realm_guild(self.guild_id) or section != "Community":
+            self.remove_item(self.realms)
         if section != "Minecraft" or not xbox.enabled():
             self.remove_item(self.verify)
 
@@ -329,6 +336,14 @@ class ProfilePanel(discord.ui.View):
     @discord.ui.select(placeholder="Profile section")
     async def sections(self, interaction, select):
         await show_profile_card(interaction, interaction.user, panel=True, section=select.values[0])
+
+    @discord.ui.button(label="Manage Realm Affiliations")
+    async def realms(self, interaction, button):
+        if not legacy_realm_guild(interaction.guild_id):
+            await interaction.response.send_message("Realm affiliations are unavailable here.", ephemeral=True)
+            return
+        service.refresh_member(interaction.user)
+        await open_realm_selection_panel(interaction.client, interaction)
 
     @discord.ui.button(label="Edit gamertag")
     async def edit(self, interaction, button):
@@ -382,14 +397,23 @@ class ProfilePanel(discord.ui.View):
         )
 
 
-async def show_display_card(interaction, member, card):
-    await interaction.response.defer(ephemeral=True)
+async def show_display_card(interaction, member, card, *, new_message=False):
+    await interaction.response.defer(ephemeral=True, thinking=new_message)
     if card == "Global":
         player = service.refresh_identity(member)
         file = await generate_profile_card(member, player, own=member.id == interaction.user.id)
     else:
         _, profile = service.refresh_member(member)
-        file = await generate_community_card(member, profile, own=member.id == interaction.user.id)
+        try:
+            file = await generate_community_card(member, profile, own=member.id == interaction.user.id)
+        except (OSError, ValueError, discord.HTTPException):
+            _log.warning("Community card rendering failed for guild %s", interaction.guild_id, exc_info=True)
+            if not module_enabled(interaction.guild_id, "profile"):
+                await interaction.edit_original_response(content="The profile is unavailable here.", attachments=[], view=None)
+                return
+            card = "Global"
+            player = service.refresh_identity(member)
+            file = await generate_profile_card(member, player, own=member.id == interaction.user.id)
     await interaction.edit_original_response(
         attachments=[file], view=ProfileCardSwitch(interaction, member.id, card),
     )
@@ -403,9 +427,16 @@ class ProfileCardSwitch(discord.ui.View):
         self.member_id = member_id
         self.destination = "Community" if card == "Global" else "Global"
         self.switch.label = f"{self.destination} Profile"
+        if interaction.user.id != member_id:
+            self.remove_item(self.manage)
 
     async def interaction_check(self, interaction):
         return await guard(interaction, actor_id=self.actor_id, guild_id=self.guild_id)
+
+    @discord.ui.button(label="Manage Profile")
+    async def manage(self, interaction, button):
+        if interaction.user.id == self.member_id:
+            await show_profile_card(interaction, interaction.user, panel=True)
 
     @discord.ui.button(label="Switch Profile")
     async def switch(self, interaction, button):
@@ -418,38 +449,90 @@ class ProfileCardSwitch(discord.ui.View):
         self.stop()
 
 
+class StaffProfilePanel(discord.ui.View):
+    def __init__(self, interaction, commands, member_id):
+        super().__init__(timeout=300)
+        self.commands = commands
+        self.actor_id = interaction.user.id
+        self.guild_id = interaction.guild_id
+        self.member_id = member_id
+        if not discord_administrator(interaction.guild, interaction.user):
+            self.remove_item(self.reset)
+            self.remove_item(self.restore)
+
+    async def interaction_check(self, interaction):
+        return await guard(interaction, actor_id=self.actor_id, guild_id=self.guild_id, staff=True)
+
+    @discord.ui.button(label="Edit Details")
+    async def edit(self, interaction, button):
+        await self.commands.staff_edit(interaction, interaction.guild.get_member(self.member_id))
+
+    @discord.ui.button(label="Reset", style=discord.ButtonStyle.danger)
+    async def reset(self, interaction, button):
+        await self.commands.staff_reset(interaction, interaction.guild.get_member(self.member_id))
+
+    @discord.ui.button(label="Restore")
+    async def restore(self, interaction, button):
+        await self.commands.staff_restore(interaction, interaction.guild.get_member(self.member_id))
+
+
+class ConflictEvidence(discord.ui.Modal, title="Close ownership conflict"):
+    evidence = discord.ui.TextInput(label="Evidence reference", min_length=3, max_length=80)
+
+    def __init__(self, panel, decision):
+        super().__init__()
+        self.panel = panel
+        self.decision = decision
+        self.case = panel.case
+
+    async def on_submit(self, interaction):
+        if await self.panel.interaction_check(interaction):
+            await self.panel.commands.conflict_close(interaction, self.case, self.decision, self.evidence.value)
+
+
+class ConflictPanel(discord.ui.View):
+    def __init__(self, interaction, commands, rows):
+        super().__init__(timeout=300)
+        self.commands = commands
+        self.actor_id = interaction.user.id
+        self.guild_id = interaction.guild_id
+        self.case = rows[0].id
+        self.cases.options = [
+            discord.SelectOption(label=f"Case #{row.id}", value=str(row.id), default=row.id == self.case)
+            for row in rows
+        ]
+
+    async def interaction_check(self, interaction):
+        if not await guard(interaction, actor_id=self.actor_id, guild_id=self.guild_id):
+            return False
+        return await self.commands.conflict_access(interaction)
+
+    @discord.ui.select(placeholder="Select a conflict")
+    async def cases(self, interaction, select):
+        self.case = int(select.values[0])
+        for option in select.options:
+            option.default = int(option.value) == self.case
+        await interaction.response.edit_message(view=self)
+
+    @discord.ui.select(placeholder="Record a decision", options=[
+        discord.SelectOption(label=decision)
+        for decision in ("Incumbent confirmed", "Insufficient evidence", "Voluntarily unlinked")
+    ])
+    async def decision(self, interaction, select):
+        await interaction.response.send_modal(ConflictEvidence(self, select.values[0]))
+
+
 @app_commands.guild_only()
 class ProfileCommands(commands.GroupCog, name="profile"):
     staff = app_commands.Group(name="staff", description="Manage profiles in this server")
-    conflicts = app_commands.Group(name="conflicts", description="Platform account conflict review")
 
     def __init__(self, bot):
         self.bot = bot
-
-    @app_commands.command(name="me", description="Open personal profile management")
-    async def me(self, interaction: discord.Interaction):
-        if await guard(interaction):
-            await show_profile_card(interaction, interaction.user, panel=True)
 
     @app_commands.command(name="manage", description="Manage your personal information and Minecraft account")
     async def manage(self, interaction: discord.Interaction):
         if await guard(interaction):
             await show_profile_card(interaction, interaction.user, panel=True)
-
-    @app_commands.command(name="global", description="Show a Minecraft Realm Portal profile card")
-    async def global_card(self, interaction: discord.Interaction, member: discord.Member = None):
-        await self.show_member_card(interaction, member, "Global")
-
-    @app_commands.command(name="community", description="Show a profile card for this community")
-    async def community_card(self, interaction: discord.Interaction, member: discord.Member = None):
-        await self.show_member_card(interaction, member, "Community")
-
-    @app_commands.command(name="member", description="Show a member's permitted profile information")
-    async def member_card(
-        self, interaction: discord.Interaction, member: discord.Member,
-        card: Literal["Community", "Global"] = "Community",
-    ):
-        await self.show_member_card(interaction, member, card)
 
     async def show_member_card(self, interaction, member, card):
         member = member or interaction.user
@@ -457,9 +540,9 @@ class ProfileCommands(commands.GroupCog, name="profile"):
             return
         await show_display_card(interaction, member, card)
 
-    @app_commands.command(name="view", description="View a member's basic player profile")
+    @app_commands.command(name="view", description="View a player profile in this server")
     async def view(self, interaction: discord.Interaction, member: discord.Member = None):
-        await self.show_member_card(interaction, member, "Global")
+        await self.show_member_card(interaction, member, "Community")
 
     async def member_target(self, interaction, member):
         if guild_member(interaction.guild, member) and not member.bot:
@@ -490,16 +573,16 @@ class ProfileCommands(commands.GroupCog, name="profile"):
         embed = discord.Embed(title="Profile · Community", description=discord.utils.escape_markdown(community))
         embed.add_field(name="Recent server membership", value="\n".join(history) or "No history", inline=False)
         await interaction.response.send_message(
-            embed=brand_embed(embed, interaction.guild_id, "profile"), ephemeral=True,
+            embed=brand_embed(embed, interaction.guild_id, "profile"),
+            view=StaffProfilePanel(interaction, self, current.id) if current and not current.bot else None,
+            ephemeral=True,
         )
 
-    @staff.command(name="edit", description="Edit community details in this server")
     async def staff_edit(self, interaction: discord.Interaction, member: discord.Member):
         if await guard(interaction, staff=True) and await self.member_target(interaction, member):
             player, profile = service.refresh_member(member)
             await interaction.response.send_modal(ProfileEdit(interaction, player, profile, staff=True))
 
-    @staff.command(name="reset", description="Reset a member's community profile in this server")
     async def staff_reset(self, interaction: discord.Interaction, member: discord.Member):
         if await guard(interaction, sensitive=True) and await self.member_target(interaction, member):
             player, profile = service.refresh_member(member)
@@ -508,12 +591,13 @@ class ProfileCommands(commands.GroupCog, name="profile"):
                 view=ConfirmProfileAction(interaction, player, profile, "reset"), ephemeral=True,
             )
 
-    @staff.command(name="restore", description="Restore a recent community profile reset")
     async def staff_restore(self, interaction: discord.Interaction, member: discord.Member):
         if await guard(interaction, sensitive=True) and await self.member_target(interaction, member):
-            _, profile = service.refresh_member(member)
-            result = service.change_community(profile, interaction.user.id, "restore", expected_reset=profile.reset_at)
-            await interaction.response.send_message(result, ephemeral=True)
+            player, profile = service.refresh_member(member)
+            await interaction.response.send_message(
+                "Restore this member's most recently reset community details?",
+                view=ConfirmProfileAction(interaction, player, profile, "restore"), ephemeral=True,
+            )
 
     async def conflict_access(self, interaction):
         if not await guard(interaction):
@@ -523,7 +607,7 @@ class ProfileCommands(commands.GroupCog, name="profile"):
         await interaction.response.send_message("Platform administrator access required.", ephemeral=True)
         return False
 
-    @conflicts.command(name="list", description="List pending Xbox ownership conflicts")
+    @app_commands.command(name="conflicts", description="Review pending Xbox ownership conflicts")
     async def conflict_list(self, interaction: discord.Interaction):
         if not await self.conflict_access(interaction):
             return
@@ -534,12 +618,14 @@ class ProfileCommands(commands.GroupCog, name="profile"):
             f"Case #{row.id} · claimant {row.claimant.DiscordLongID} · incumbent {row.incumbent.DiscordLongID}"
             for row in rows
         ]
-        await interaction.response.send_message("\n".join(result) or "No pending conflicts.", ephemeral=True)
+        await interaction.response.send_message(
+            "\n".join(result) or "No pending conflicts.",
+            view=ConflictPanel(interaction, self, list(rows)) if result else None, ephemeral=True,
+        )
 
-    @conflicts.command(name="close", description="Record an ownership review and close a conflict")
     async def conflict_close(
         self, interaction: discord.Interaction, case: int,
-        decision: Literal["Incumbent confirmed", "Insufficient evidence", "Voluntarily unlinked"],
+        decision: str,
         evidence_reference: str,
     ):
         if not await self.conflict_access(interaction):
@@ -549,12 +635,6 @@ class ProfileCommands(commands.GroupCog, name="profile"):
             return
         result = service.review_conflict(case, interaction.user.id, decision, evidence_reference)
         await interaction.response.send_message(result, ephemeral=True)
-
-    @app_commands.command(name="set_realm", description="Update your legacy realm memberships")
-    async def set_realm(self, interaction: discord.Interaction):
-        if await guard(interaction):
-            service.refresh_member(interaction.user)
-            await open_realm_selection_panel(self.bot, interaction)
 
     @commands.Cog.listener()
     async def on_member_join(self, member):
@@ -578,4 +658,16 @@ class ProfileCommands(commands.GroupCog, name="profile"):
 
 
 async def setup(bot: commands.Bot):
-    await bot.add_cog(ProfileCommands(bot))
+    cog = ProfileCommands(bot)
+    await bot.add_cog(cog)
+
+    @app_commands.context_menu(name="View Player Profile")
+    @app_commands.guild_only()
+    async def view_player_profile(interaction: discord.Interaction, member: discord.Member):
+        await cog.show_member_card(interaction, member, "Community")
+
+    bot.tree.add_command(view_player_profile)
+
+
+async def teardown(bot):
+    bot.tree.remove_command("View Player Profile", type=discord.AppCommandType.user)

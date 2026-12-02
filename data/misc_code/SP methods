@@ -528,7 +528,7 @@ async def _notify_error(
 
 async def on_command_(bot: "PortalBot", ctx: commands.Context):
     # List of commands that should bypass the message
-    bypass_commands = {"sync", "ping", "kill", "jsk", "py", "jishaku"}
+    bypass_commands = {"sync"}
 
     # Log the command that was invoked
     _log.info(f"User {ctx.author} invoked command: {ctx.command.name}")

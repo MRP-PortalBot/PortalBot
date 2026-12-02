@@ -3,7 +3,7 @@ from utils.core_features.__guild import legacy_moderator, module_enabled
 
 import discord
 import datetime
-from typing import Literal
+from typing import Literal, get_args
 from discord import app_commands, ui
 from discord.ext import commands
 from utils.database import __database as database
@@ -11,7 +11,7 @@ from utils.helpers.__logging_module import get_log
 from utils.admin.bot_management.__bm_logic import (
     get_bot_data_for_server,
 )
-from utils.helpers.__pagination import paginate_embed
+from utils.helpers.__pagination import PaginatorView
 
 from .__bl_logic import create_ban_embed, entry_to_user_data_dict
 from .__bl_views import return_banishblacklistform_modal
@@ -23,14 +23,14 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
     def __init__(self, bot):
         self.bot = bot
 
-    @app_commands.command(name="post", description="Add a person to the banned list.")
+    @app_commands.command(name="report", description="Add a person to the banned list.")
     @app_commands.describe(
         discord_id="The Discord ID of the user to banish",
         gamertag="The gamertag of the user to banish",
         originating_realm="The realm the user is being banned from",
         ban_type="The type of ban that was applied",
     )
-    @app_commands.check(legacy_moderator)
+    @app_commands.check(lambda i: module_enabled(i.guild_id, "moderation") and legacy_moderator(i))
     async def banish_user(
         self,
         interaction: discord.Interaction,
@@ -51,7 +51,7 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
 
     @app_commands.command(name="search", description="Search the banned list.")
     @app_commands.describe(search_term="The term to search for in the banned list")
-    @app_commands.check(legacy_moderator)
+    @app_commands.check(lambda i: module_enabled(i.guild_id, "moderation") and legacy_moderator(i))
     async def search(self, interaction: discord.Interaction, *, search_term: str):
         database_fields = [
             database.MRP_Blacklist_Data.DiscUsername,
@@ -87,26 +87,17 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
             await interaction.response.send_message(embed=embed, ephemeral=True)
             return
 
-        total_pages = len(results)
-
         async def populate_page(embed: discord.Embed, page: int):
             entry = results[page - 1]
             user_data = entry_to_user_data_dict(entry)
             return create_ban_embed(entry.entryid, interaction, user_data, {})
 
-        # This is a blank embed used to start
-        base_embed = discord.Embed(title="🔍 Banned User Search Results")
-        await paginate_embed(
-            interaction,
-            base_embed,  # Embed (required)
-            populate_page,  # Async function (required)
-            total_pages,  # Int: total number of pages
-            ephemeral=True,
-            check=lambda i: module_enabled(i.guild_id, "moderation") and legacy_moderator(i),
-        )
+        results[:] = list({entry.entryid: entry for entry in results}.values())
+        embed = await populate_page(discord.Embed(), 1)
+        embed.set_footer(text=f"Page 1 of {len(results)}")
+        view = BannedListResults(interaction, embed, populate_page, results, self)
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
-    @app_commands.command(name="edit", description="Edit a banned list entry.")
-    @app_commands.check(legacy_moderator)
     async def edit(
         self,
         interaction: discord.Interaction,
@@ -159,7 +150,7 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
 
         old_value = getattr(query, field_mapping[modify])
         setattr(query, field_mapping[modify], new_value)
-        query.save()
+        query.save(only=[getattr(database.MRP_Blacklist_Data, field_mapping[modify])])
 
         # Log the update to the configured banned list channel
         bot_data = get_bot_data_for_server(interaction.guild.id)
@@ -170,15 +161,18 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
             description=f"{interaction.user.mention} updated **{modify}** on Entry ID `{entry_id}`.",
             color=discord.Color.orange(),
         )
-        log_embed.add_field(name="Old Value", value=f"`{old_value}`", inline=True)
-        log_embed.add_field(name="New Value", value=f"`{new_value}`", inline=True)
+        log_embed.add_field(name="Old Value", value=f"`{str(old_value)[:1000]}`", inline=True)
+        log_embed.add_field(name="New Value", value=f"`{new_value[:1000]}`", inline=True)
         log_embed.set_footer(
             text=f"Updated by {interaction.user.display_name}",
             icon_url=interaction.user.display_avatar.url,
         )
 
         if log_channel:
-            await log_channel.send(embed=log_embed, allowed_mentions=discord.AllowedMentions.none())
+            try:
+                await log_channel.send(embed=log_embed, allowed_mentions=discord.AllowedMentions.none())
+            except discord.HTTPException:
+                _log.warning("Could not post banned-list change audit for entry %s", entry_id)
 
         await interaction.response.send_message(
             f"✅ Updated **{modify}** from **{old_value}** to **{new_value}** for Entry ID: `{entry_id}`.",
@@ -201,6 +195,53 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
             return None
 
 
+class BannedListResults(PaginatorView):
+    def __init__(self, interaction, embed, populate_page, results, commands):
+        super().__init__(interaction, embed, populate_page, len(results), timeout=300)
+        self.results = results
+        self.commands = commands
+        self.permission_check = lambda i: module_enabled(i.guild_id, "moderation") and legacy_moderator(i)
+
+    @ui.button(label="Edit Record")
+    async def edit(self, interaction, button):
+        entry = self.results[self.page - 1]
+        await interaction.response.send_message(
+            f"Select a field on entry #{entry.entryid}.",
+            view=BannedListFields(self, entry.entryid), ephemeral=True,
+        )
+
+
+class BannedListFields(ui.View):
+    def __init__(self, results, entry_id):
+        super().__init__(timeout=120)
+        self.results = results
+        self.entry_id = entry_id
+        self.field.options = [
+            discord.SelectOption(label=label)
+            for label in get_args(BannedListCommands.edit.__annotations__["modify"])
+        ]
+
+    async def interaction_check(self, interaction):
+        return await self.results.interaction_check(interaction)
+
+    @ui.select(placeholder="Field to edit")
+    async def field(self, interaction, select):
+        await interaction.response.send_modal(BannedListValue(self, select.values[0]))
+
+
+class BannedListValue(ui.Modal, title="Edit banned-list record"):
+    value = ui.TextInput(label="New value", style=discord.TextStyle.paragraph, max_length=900)
+
+    def __init__(self, fields, label):
+        super().__init__()
+        self.fields = fields
+        self.label = label
+
+    async def on_submit(self, interaction):
+        if await self.fields.interaction_check(interaction):
+            await self.fields.results.commands.edit(interaction, self.fields.entry_id, self.label, self.value.value)
+
+
 async def setup(bot):
-    await bot.add_cog(BannedListCommands(bot))
+    return BannedListCommands(bot)
     _log.info("✅ BannedListCommands cog loaded.")

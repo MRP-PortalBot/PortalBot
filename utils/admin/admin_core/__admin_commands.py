@@ -1,11 +1,9 @@
 from utils.core_features.__guild import platform_administrator
 import discord
 from discord.ext import commands
-from discord import app_commands, ui
-from pathlib import Path
+from discord import ui
 from typing import Union, Literal
 
-from utils.database import __database as database
 from utils.helpers.__checks import has_admin_level
 from utils.core_features.__constants import EmbedColors
 from utils.helpers.__logging_module import get_log
@@ -13,117 +11,9 @@ from utils.helpers.__logging_module import get_log
 _log = get_log(__name__)
 
 
-class AdminCommands(commands.GroupCog, name="admin"):
+class AdminCommands(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-
-    @app_commands.command(
-        name="requestdb", description="Request the database file for manual inspection."
-    )
-    @has_admin_level(4)
-    async def requestdb(self, interaction: discord.Interaction):
-        try:
-            db_file = Path("data.db")
-            if not db_file.exists():
-                await interaction.response.send_message(
-                    "Database does not exist yet.", ephemeral=True
-                )
-                return
-
-            with db_file.open("rb") as f:
-                file = discord.File(f, filename="database.db")
-                try:
-                    await interaction.user.send(file=file)
-                except discord.Forbidden:
-                    await interaction.response.send_message(
-                        "I couldn't DM you the file. Please enable DMs.", ephemeral=True
-                    )
-                    return
-
-            await interaction.response.send_message(
-                "Database file sent to your DMs.", ephemeral=True
-            )
-            _log.info(f"{interaction.user} requested and received database file.")
-        except Exception as e:
-            _log.error(f"requestdb error: {e}", exc_info=True)
-            await interaction.response.send_message(
-                "Failed to send database file.", ephemeral=True
-            )
-
-    @app_commands.command(name="deletedb", description="Delete the database file.")
-    @has_admin_level(4)
-    async def deletedb(self, interaction: discord.Interaction):
-        try:
-            if not database.db.is_closed():
-                await interaction.response.send_message(
-                    "Database is in use. Cannot delete.", ephemeral=True
-                )
-                return
-
-            db_file = Path("data.db")
-            if db_file.exists():
-                db_file.unlink()
-                await interaction.response.send_message(
-                    "Database file deleted.", ephemeral=True
-                )
-                _log.info(f"{interaction.user} deleted the database file.")
-            else:
-                await interaction.response.send_message(
-                    "Database file does not exist.", ephemeral=True
-                )
-        except Exception as e:
-            _log.error(f"deletedb error: {e}", exc_info=True)
-            await interaction.response.send_message(
-                "Failed to delete database file.", ephemeral=True
-            )
-
-    @app_commands.command(
-        name="replacedb", description="Replace the database file via upload."
-    )
-    @has_admin_level(4)
-    async def replacedb(self, interaction: discord.Interaction):
-        try:
-            if not database.db.is_closed():
-                await interaction.response.send_message(
-                    "Database is in use. Cannot replace.", ephemeral=True
-                )
-                return
-
-            if not interaction.attachments:
-                await interaction.response.send_message(
-                    "Attach a `.db` file to replace.", ephemeral=True
-                )
-                return
-
-            attachment = interaction.attachments[0]
-            if not attachment.filename.endswith(".db"):
-                await interaction.response.send_message(
-                    "Only `.db` files are allowed.", ephemeral=True
-                )
-                return
-
-            if attachment.size > 10 * 1024 * 1024:
-                await interaction.response.send_message(
-                    "File too large (10MB max).", ephemeral=True
-                )
-                return
-
-            db_file = Path("data.db")
-            if db_file.exists():
-                db_file.unlink()
-
-            with db_file.open("wb+") as f:
-                await attachment.save(f)
-
-            await interaction.response.send_message(
-                "Database replaced successfully.", ephemeral=True
-            )
-            _log.info(f"{interaction.user} replaced the database file.")
-        except Exception as e:
-            _log.error(f"replacedb error: {e}", exc_info=True)
-            await interaction.response.send_message(
-                "Failed to replace database file.", ephemeral=True
-            )
 
     @commands.command(name="sync")
     @has_admin_level(3)
