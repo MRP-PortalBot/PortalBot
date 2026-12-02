@@ -18,6 +18,7 @@ from utils.database.__profile_models import GuildProfile, MinecraftConflict, Min
 
 from . import __profile_service as service
 from . import __xbox_verification as xbox
+from .__profile_logic import generate_profile_card
 from .__profile_views import open_realm_selection_panel
 
 VERIFICATION_SESSIONS = {}
@@ -93,6 +94,17 @@ def profile_embed(guild_id, player, profile, section, *, private=False):
             "history is visible to you in the Minecraft tab."
         )
     return brand_embed(embed, guild_id, "profile")
+
+
+async def overview_card(interaction, member, *, panel=False):
+    await interaction.response.defer(ephemeral=True, thinking=not panel)
+    player, profile = service.refresh_member(member)
+    embed = profile_embed(interaction.guild_id, player, profile, "Overview")
+    file = await generate_profile_card(member, player, profile, own=member.id == interaction.user.id)
+    if not embed.image:
+        embed.set_image(url=f"attachment://{file.filename}")
+    view = ProfilePanel(interaction) if panel else None
+    await interaction.edit_original_response(embed=embed, attachments=[file], view=view)
 
 
 class ProfileEdit(discord.ui.Modal):
@@ -296,11 +308,14 @@ class ProfilePanel(discord.ui.View):
 
     @discord.ui.select(placeholder="Profile section")
     async def sections(self, interaction, select):
-        player, profile = service.refresh_member(interaction.user)
         section = select.values[0]
+        if section == "Overview":
+            await overview_card(interaction, interaction.user, panel=True)
+            return
+        player, profile = service.refresh_member(interaction.user)
         await interaction.response.edit_message(
             embed=profile_embed(self.guild_id, player, profile, section, private=True),
-            view=ProfilePanel(interaction, section),
+            attachments=[], view=ProfilePanel(interaction, section),
         )
 
     @discord.ui.button(label="Edit gamertag")
@@ -361,19 +376,12 @@ class ProfileCommands(commands.GroupCog, name="profile"):
     @app_commands.command(name="me", description="Open your player profile")
     async def me(self, interaction: discord.Interaction):
         if await guard(interaction):
-            player, profile = service.refresh_member(interaction.user)
-            await interaction.response.send_message(
-                embed=profile_embed(interaction.guild_id, player, profile, "Overview"),
-                view=ProfilePanel(interaction), ephemeral=True,
-            )
+            await overview_card(interaction, interaction.user, panel=True)
 
     @app_commands.command(name="view", description="View a member's basic player profile")
     async def view(self, interaction: discord.Interaction, member: discord.Member = None):
         if await guard(interaction) and await self.member_target(interaction, member or interaction.user):
-            player, profile = service.refresh_member(member or interaction.user)
-            await interaction.response.send_message(
-                embed=profile_embed(interaction.guild_id, player, profile, "Overview"), ephemeral=True,
-            )
+            await overview_card(interaction, member or interaction.user)
 
     async def member_target(self, interaction, member):
         if guild_member(interaction.guild, member) and not member.bot:

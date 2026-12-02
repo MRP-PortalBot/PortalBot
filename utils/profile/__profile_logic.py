@@ -1,4 +1,7 @@
+import asyncio
 import io
+from pathlib import Path
+from types import SimpleNamespace
 import discord
 from PIL import Image, ImageDraw, ImageFont
 from discord import File, Embed, Member
@@ -8,17 +11,17 @@ from utils.core_features.__common import (
     get_user_rank,
     ensure_profile_exists,
 )
-from .__profile_views import RealmSelectionView
-from utils.core_features.__guild import legacy_realm_guild
+from .__profile_service import association
+from utils.core_features.__guild import legacy_realm_guild, module_enabled
 from utils.core_features.__branding import brand_embed
 
-# Constants
-FONT_PATH = "./data/fonts/Minecraft-Seven_v2-1.ttf"
-EMOJI_FONT_PATH = "./data/fonts/NotoColorEmoji-Regular.ttf"
-BACKGROUND_IMAGE_PATH = "./data/images/profilebackground4.png"
-PS_LOGO_PATH = "./data/images/ps-logo.png"
-XBOX_LOGO_PATH = "./data/images/xbox-logo.png"
-NS_LOGO_PATH = "./data/images/ns-logo.png"
+DATA = Path(__file__).resolve().parents[2] / "data"
+FONT_PATH = DATA / "fonts/Minecraft-Seven_v2-1.ttf"
+EMOJI_FONT_PATH = DATA / "fonts/NotoColorEmoji-Regular.ttf"
+BACKGROUND_IMAGE_PATH = DATA / "images/profilebackground4.png"
+PS_LOGO_PATH = DATA / "images/ps-logo.png"
+XBOX_LOGO_PATH = DATA / "images/xbox-logo.png"
+NS_LOGO_PATH = DATA / "images/ns-logo.png"
 
 AVATAR_SIZE = 145
 PADDING = 25
@@ -34,73 +37,63 @@ SHADOW_OFFSET = 2
 # ───────────────────────── IMAGE PROFILE ─────────────────────────
 
 
-async def generate_profile_card(bot, interaction, profile):
-    if profile is None:
-        profile = interaction.user
-
-    if ensure_profile_exists(profile) is None:
-        return None, "An error occurred while loading your profile."
-
+async def generate_profile_card(member, player, guild_profile, *, own):
+    """Render the original card with only the data visible to this viewer."""
     try:
-        await interaction.response.defer()
-    except Exception:
-        pass
+        async with asyncio.timeout(3):
+            avatar = await member.display_avatar.read()
+    except (discord.HTTPException, TimeoutError, OSError):
+        avatar = None
 
-    user_id = str(profile.id)
-    discordname = f"{profile.name}#{profile.discriminator}"
-    try:
-        database.db.connect(reuse_if_open=True)
-        profile_record, _ = database.PortalbotProfile.get_or_create(
-            DiscordLongID=user_id, defaults={"DiscordName": discordname}
-        )
-    except Exception:
-        return None, "An error occurred while loading your profile."
-    finally:
-        if not database.db.is_closed():
-            database.db.close()
-
-    image = Image.open(BACKGROUND_IMAGE_PATH).convert("RGBA").copy()
-
-    try:
-        avatar_asset = await profile.display_avatar.read()
-        avatar_image = Image.open(io.BytesIO(avatar_asset)).resize(
-            (AVATAR_SIZE, AVATAR_SIZE)
-        )
-        mask = Image.new("L", (AVATAR_SIZE, AVATAR_SIZE), 0)
-        draw_mask = ImageDraw.Draw(mask)
-        draw_mask.ellipse((0, 0, AVATAR_SIZE - 1, AVATAR_SIZE - 1), fill=255)
-        image.paste(avatar_image, (PADDING, PADDING - 10), mask)
-    except Exception:
-        return None, "Failed to load avatar image."
-
-    query, server_score, next_role_name = fetch_profile_data(
-        profile, interaction.guild_id
+    tag, verified = association(player)
+    level_stats = None
+    guild_id = guild_profile.guild_id
+    if own and module_enabled(guild_id, "levels"):
+        level_stats = fetch_profile_stats(member, guild_id)
+    consoles = SimpleNamespace(
+        XBOX=f"{tag[:64]}  [Verified]" if tag and verified else tag[:64],
+        Playstation=player.Playstation if own else "",
+        Switch=player.Switch if own else "",
+        SwitchNNID=player.SwitchNNID if own else "",
     )
-    if query is None:
-        return None, "No profile found for this user."
-
-    level, progress, next_level_score = calculate_progress(server_score)
-    rank = get_user_rank(interaction.guild_id, profile.id)
-
-    draw_text_and_progress(
-        image,
-        profile.name,
-        server_score,
-        level,
-        progress,
-        rank,
-        next_level_score,
-        next_role_name,
+    realm_profile = player if own and legacy_realm_guild(guild_id) else None
+    return render_profile_card(
+        guild_profile.nickname or player.DiscordName, avatar, consoles, level_stats, realm_profile,
     )
-    draw_console_usernames(image, query)
-    if legacy_realm_guild(interaction.guild_id):
-        draw_realms_info(image, query)
+
+
+def render_profile_card(name, avatar, consoles, level_stats, realm_profile):
+    with Image.open(BACKGROUND_IMAGE_PATH) as background:
+        image = background.convert("RGBA")
+    if avatar:
+        try:
+            with Image.open(io.BytesIO(avatar)) as asset:
+                avatar_image = asset.convert("RGBA").resize((AVATAR_SIZE, AVATAR_SIZE))
+            mask = Image.new("L", (AVATAR_SIZE, AVATAR_SIZE), 0)
+            ImageDraw.Draw(mask).ellipse((0, 0, AVATAR_SIZE - 1, AVATAR_SIZE - 1), fill=255)
+            image.paste(avatar_image, (PADDING, PADDING - 10), mask)
+        except OSError:
+            pass
+
+    if level_stats is None:
+        draw = ImageDraw.Draw(image)
+        font, _, _, _ = load_fonts()
+        x = PADDING + AVATAR_SIZE + TEXT_EXTRA_PADDING
+        name = fitted_text(name, font, image.width - x - PADDING)
+        draw_text_with_shadow(draw, x, PADDING, name, font)
+    else:
+        score, role, rank = level_stats
+        level, progress, next_score = calculate_level(score)
+        draw_text_and_progress(image, name, score, level, progress, rank, next_score, role)
+
+    draw_console_usernames(image, consoles)
+    if realm_profile:
+        draw_realms_info(image, realm_profile)
     image = add_rounded_corners(image, radius=30)
-
-    buffer_output = io.BytesIO()
-    image.save(buffer_output, format="PNG")
-    buffer_output.seek(0)
-    return File(fp=buffer_output, filename="profile_card.png"), None
+    output = io.BytesIO()
+    image.save(output, format="PNG")
+    output.seek(0)
+    return File(fp=output, filename="profile_card.png")
 
 
 # ───────────────────────── EMBED PROFILE ─────────────────────────
@@ -176,21 +169,16 @@ async def generate_profile_embed(profile: Member, guild_id: int) -> Embed | None
 # ───────────────────────── SUPPORTING ─────────────────────────
 
 
-def fetch_profile_data(profile, guild_id):
-    longid = str(profile.id)
-    try:
-        query = database.PortalbotProfile.get(
-            database.PortalbotProfile.DiscordLongID == longid
-        )
-    except database.PortalbotProfile.DoesNotExist:
-        return None, None, None
-
+def fetch_profile_stats(member, guild_id):
+    longid = str(member.id)
     score_query = database.ServerScores.get_or_none(
         (database.ServerScores.DiscordLongID == longid)
         & (database.ServerScores.ServerID == str(guild_id))
     )
-    server_score = score_query.Score if score_query else "N/A"
-    current_level = score_query.Level if score_query else 0
+    if score_query is None or score_query.Score < 0:
+        return None
+    server_score = score_query.Score
+    current_level = score_query.Level
 
     next_role_query = (
         database.LeveledRoles.select()
@@ -202,11 +190,7 @@ def fetch_profile_data(profile, guild_id):
         .first()
     )
     next_role_name = next_role_query.RoleName if next_role_query else "None"
-    return query, server_score, next_role_name
-
-
-def calculate_progress(server_score):
-    return calculate_level(server_score) if isinstance(server_score, int) else (0, 0, 0)
+    return server_score, next_role_name, get_user_rank(guild_id, member.id)
 
 
 def draw_text_and_progress(
@@ -217,11 +201,12 @@ def draw_text_and_progress(
 
     x = PADDING + AVATAR_SIZE + TEXT_EXTRA_PADDING
     y = PADDING
-    draw_text_with_shadow(draw, x, y, username, font)
-
-    rank_text = f"#{rank}"
+    rank_text = f"#{rank}" if rank is not None else ""
     rank_x = image.width - 10 - PADDING - font.getbbox(rank_text)[2]
-    draw_text_with_shadow(draw, rank_x, y, rank_text, font)
+    username = fitted_text(username, font, rank_x - x - 10)
+    draw_text_with_shadow(draw, x, y, username, font)
+    if rank_text:
+        draw_text_with_shadow(draw, rank_x, y, rank_text, font)
 
     progress_y = y + 65
     bar_width = image.width - x - PADDING - 10
@@ -229,7 +214,7 @@ def draw_text_and_progress(
 
     y_below = progress_y + BAR_HEIGHT + 10
     draw_text_with_shadow(draw, x, y_below, "Server Score ⤴", small_font)
-    role_text = f"Next Role: {next_role}"
+    role_text = fitted_text(f"Next Role: {next_role}", small_font, bar_width - 160)
     role_text_width = small_font.getbbox(role_text)[2]
     draw_text_with_shadow(
         draw,
@@ -258,6 +243,7 @@ def draw_console_usernames(image, query):
                 image.paste(logo, (x, y), logo)
             except Exception:
                 pass
+            username = fitted_text(username, smallest_font, image.width - x - PADDING)
             draw_text_with_shadow(draw, x + 5, y + 26, username, smallest_font)
             y += 50
 
@@ -330,6 +316,15 @@ def draw_progress_bar(draw, x, y, progress, width, current, max_score):
     ascent, descent = font.getmetrics()
     text_y = y + (BAR_HEIGHT // 2) - ((ascent + descent) // 2)
     draw_text_with_shadow(draw, text_x, text_y, text, font)
+
+
+def fitted_text(text, font, width):
+    text = text.replace("\n", " ").replace("\r", " ")
+    if font.getlength(text) <= width:
+        return text
+    while text and font.getlength(text + "...") > width:
+        text = text[:-1]
+    return text + "..."
 
 
 def draw_text_with_shadow(draw, x, y, text, font):
