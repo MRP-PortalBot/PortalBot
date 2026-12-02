@@ -1,9 +1,9 @@
 import os
 import json
 import datetime
-from dotenv import load_dotenv
 from peewee import (
     AutoField,
+    CharField,
     Model,
     IntegerField,
     TextField,
@@ -20,20 +20,7 @@ from utils.helpers.__logging_module import get_log
 # --------------------------------------------------------------------
 # Environment + DB connection
 # --------------------------------------------------------------------
-load_dotenv()
 _log = get_log(__name__)
-
-try:
-    DB_IP = os.getenv("database_ip", "localhost")
-    DB_Port = int(os.getenv("database_port", "3306"))
-    DB_user = os.getenv("database_username")
-    DB_password = os.getenv("database_password")
-    DB_Database = os.getenv("database_schema")
-    if not all([DB_IP, DB_Port, DB_user, DB_password, DB_Database]):
-        raise ValueError("One or more required environment variables are missing.")
-except Exception as e:
-    _log.error(f"Error loading environment variables: {e}")
-    raise SystemExit(e)
 
 
 class ReconnectMySQLDatabase(ReconnectMixin, MySQLDatabase):
@@ -46,19 +33,33 @@ class ReconnectMySQLDatabase(ReconnectMixin, MySQLDatabase):
             cursor.close()
 
 
-try:
-    db = ReconnectMySQLDatabase(
-        DB_Database,
-        user=DB_user,
-        password=DB_password,
-        host=DB_IP,
-        port=DB_Port,
-        charset="utf8mb4",
-        use_unicode=True,
-    )
-except Exception as e:
-    _log.error(f"Error connecting to the database: {e}")
-    raise SystemExit(e)
+db = ReconnectMySQLDatabase(None)
+
+
+def configure_database(*, application_id):
+    """Bind an explicitly selected database after verifying the deployment identity."""
+    mode = os.environ.get("PORTALBOT_ENV")
+    if mode not in {"development", "production"}:
+        raise RuntimeError("Set PORTALBOT_ENV to development or production.")
+    expected_app = os.environ.get("PORTALBOT_APPLICATION_ID", "")
+    if not expected_app.isdecimal() or str(application_id) != expected_app:
+        raise RuntimeError("PortalBot application identity does not match the deployment.")
+
+    prefix = "dev_" if mode == "development" else ""
+    keys = ("ip", "port", "schema", "username", "password")
+    settings = [os.environ.get(f"{prefix}database_{key}") for key in keys]
+    if not all(settings):
+        raise RuntimeError("Database connection settings are incomplete.")
+    host, port, schema, user, password = settings
+    if mode == "development":
+        actual = f"{host.casefold()}:{int(port)}/{schema}:{user}"
+        if actual != os.environ.get("PORTALBOT_APPROVED_DEV_DATABASE"):
+            raise RuntimeError("Development database does not match the approved target.")
+        if any(os.environ.get(f"database_{key}") for key in keys):
+            raise RuntimeError("Remove legacy database settings from the development environment.")
+
+    db.init(schema, host=host, port=int(port), user=user, password=password,
+            charset="utf8mb4", use_unicode=True)
 
 
 def ensure_database_connection():
@@ -78,6 +79,16 @@ class BaseModel(Model):
 # --------------------------------------------------------------------
 # MODELS
 # --------------------------------------------------------------------
+
+
+class GuildStaffPermission(BaseModel):
+    guild_id = CharField(max_length=20)
+    member_id = CharField(max_length=20)
+    permission = CharField(max_length=80)
+
+    class Meta:
+        primary_key = False
+        indexes = ((("guild_id", "member_id", "permission"), True),)
 
 
 class BotData(BaseModel):
@@ -180,7 +191,7 @@ class MRP_Blacklist_Data(BaseModel):
 class PortalbotProfile(BaseModel):
     entryid = AutoField()
     DiscordName = TextField()
-    DiscordLongID = TextField()
+    DiscordLongID = CharField(20, unique=True)
     Timezone = TextField(default="None")
     XBOX = TextField(default="None")
     Playstation = TextField(default="None")
@@ -371,14 +382,14 @@ class BuildVote(BaseModel):
 
 
 # --------------------------------------------------------------------
-# Table creation on startup
+# Explicit legacy schema operations
 # --------------------------------------------------------------------
 
 
 def create_all_tables():
     """
     Create any missing tables in a single batch to satisfy FK constraints.
-    Call this during bot startup.
+    Intended for explicitly authorized legacy bootstrap.
     """
     ensure_database_connection()
     models_in_order = [
@@ -460,8 +471,7 @@ def ensure_schema_columns():
 
 def init_database():
     """
-    Public entrypoint for app startup.
-    Ensures the DB is connected and tables are present.
+    Explicit legacy schema bootstrap helper for separately authorized provisioning.
     """
     create_all_tables()
     _log.info("Database initialized and tables verified.")

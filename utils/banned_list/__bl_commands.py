@@ -1,3 +1,4 @@
+from utils.core_features.__guild import legacy_moderator, module_enabled
 # utils/banned_list/__bl_commands.py
 
 import discord
@@ -8,16 +9,14 @@ from discord.ext import commands
 from utils.database import __database as database
 from utils.helpers.__logging_module import get_log
 from utils.admin.bot_management.__bm_logic import (
-    load_config,
     get_bot_data_for_server,
 )
 from utils.helpers.__pagination import paginate_embed
 
-from .__bl_logic import create_ban_embed, send_to_log_channel, entry_to_user_data_dict
+from .__bl_logic import create_ban_embed, entry_to_user_data_dict
 from .__bl_views import return_banishblacklistform_modal
 
 _log = get_log(__name__)
-config, _ = load_config()
 
 
 class BannedListCommands(commands.GroupCog, name="banned-list"):
@@ -31,7 +30,7 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
         originating_realm="The realm the user is being banned from",
         ban_type="The type of ban that was applied",
     )
-    @app_commands.checks.has_role("Realm OP")
+    @app_commands.check(legacy_moderator)
     async def banish_user(
         self,
         interaction: discord.Interaction,
@@ -45,13 +44,14 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
             return
 
         view = return_banishblacklistform_modal(
-            self.bot, found_user, gamertag, originating_realm, ban_type
+            self.bot, found_user, gamertag, originating_realm, ban_type,
+            actor_id=interaction.user.id,
         )
         await interaction.response.send_modal(view)
 
     @app_commands.command(name="search", description="Search the banned list.")
     @app_commands.describe(search_term="The term to search for in the banned list")
-    @app_commands.checks.has_role("Realm OP")
+    @app_commands.check(legacy_moderator)
     async def search(self, interaction: discord.Interaction, *, search_term: str):
         database_fields = [
             database.MRP_Blacklist_Data.DiscUsername,
@@ -84,7 +84,7 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
             embed.add_field(
                 name="No Results!", value=f"No results found for '{search_term}'"
             )
-            await interaction.response.send_message(embed=embed)
+            await interaction.response.send_message(embed=embed, ephemeral=True)
             return
 
         total_pages = len(results)
@@ -92,7 +92,7 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
         async def populate_page(embed: discord.Embed, page: int):
             entry = results[page - 1]
             user_data = entry_to_user_data_dict(entry)
-            return create_ban_embed(entry.entryid, interaction, user_data, config)
+            return create_ban_embed(entry.entryid, interaction, user_data, {})
 
         # This is a blank embed used to start
         base_embed = discord.Embed(title="🔍 Banned User Search Results")
@@ -101,10 +101,12 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
             base_embed,  # Embed (required)
             populate_page,  # Async function (required)
             total_pages,  # Int: total number of pages
+            ephemeral=True,
+            check=lambda i: module_enabled(i.guild_id, "moderation") and legacy_moderator(i),
         )
 
     @app_commands.command(name="edit", description="Edit a banned list entry.")
-    @app_commands.checks.has_role("Realm OP")
+    @app_commands.check(legacy_moderator)
     async def edit(
         self,
         interaction: discord.Interaction,
@@ -161,7 +163,7 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
 
         # Log the update to the configured banned list channel
         bot_data = get_bot_data_for_server(interaction.guild.id)
-        log_channel = self.bot.get_channel(bot_data.bannedlist_channel)
+        log_channel = interaction.guild.get_channel(int(bot_data.bannedlist_response_channel)) if bot_data else None
 
         log_embed = discord.Embed(
             title="✏️ Blacklist Entry Updated",
@@ -175,7 +177,8 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
             icon_url=interaction.user.display_avatar.url,
         )
 
-        await send_to_log_channel(interaction, log_channel, log_embed)
+        if log_channel:
+            await log_channel.send(embed=log_embed, allowed_mentions=discord.AllowedMentions.none())
 
         await interaction.response.send_message(
             f"✅ Updated **{modify}** from **{old_value}** to **{new_value}** for Entry ID: `{entry_id}`.",

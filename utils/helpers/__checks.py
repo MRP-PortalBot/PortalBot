@@ -10,6 +10,7 @@ from peewee import OperationalError
 import logging
 
 from utils.database import __database as database
+from utils.core_features.__guild import platform_administrator
 
 _log = logging.getLogger(__name__)
 
@@ -35,17 +36,7 @@ def has_admin_level(required_level: int):
     def check_permission(user_id: int) -> bool:
         """Check if the given user ID has the required admin tier."""
         try:
-            database.db.connect(reuse_if_open=True)
-            result = (
-                database.Administrators.select()
-                .where(
-                    (database.Administrators.TierLevel >= required_level)
-                    & (
-                        database.Administrators.discordID == str(user_id)
-                    )  # IDs now stored as strings
-                )
-                .exists()
-            )
+            result = platform_administrator(user_id, tier=required_level)
             _log.info(
                 f"Admin check {'passed' if result else 'failed'} for user {user_id} (level {required_level})"
             )
@@ -53,9 +44,6 @@ def has_admin_level(required_level: int):
         except OperationalError as e:
             _log.error(f"Database error during admin check: {e}")
             return False
-        finally:
-            if not database.db.is_closed():
-                database.db.close()
 
     def decorator(func: Callable):
         """Actual decorator logic"""

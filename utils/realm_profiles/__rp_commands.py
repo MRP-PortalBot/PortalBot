@@ -4,7 +4,7 @@ from discord.ext import commands
 
 from utils.database import __database as database
 from utils.database.__database import RealmProfile
-from utils.helpers.__checks import has_admin_level
+from utils.core_features.__guild import discord_administrator
 from utils.helpers.__logging_module import get_log
 from utils.realm_profiles.__rp_checkins import (
     current_checkin_month,
@@ -19,6 +19,9 @@ from utils.realm_profiles.__rp_checkins import (
 from utils.realm_profiles.__rp_logic import (
     create_realm_channel_link_view,
     has_realm_operator_role,
+    guild_realm_profiles,
+    guild_realm_scope,
+    guild_realm_profile,
     realm_name_autocomplete,
 )
 from utils.realm_profiles.__rp_views import RealmManagerPanel
@@ -48,12 +51,6 @@ def _format_op_role(realm_profile: RealmProfile) -> str:
     return f"`{realm_profile.realm_name} OP`"
 
 
-def _get_active_realm_profile(realm_name: str) -> RealmProfile | None:
-    return RealmProfile.get_or_none(
-        (RealmProfile.realm_name == realm_name) & (RealmProfile.archived == False)
-    )
-
-
 class RealmProfileCommands(app_commands.Group, name="realm-profile"):
     def __init__(self, bot: commands.Bot):
         super().__init__()
@@ -63,8 +60,8 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
     @app_commands.autocomplete(realm_name=realm_name_autocomplete)
     async def view(self, interaction: discord.Interaction, realm_name: str = None):
         """View the details of a Realm Profile, as a card if possible, or fallback to embed."""
-        realm_name = realm_name or interaction.channel.name
-        realm_profile = _get_active_realm_profile(realm_name)
+        realm_name = realm_name or getattr(interaction.channel, "name", "")
+        realm_profile = guild_realm_profile(interaction.guild, realm_name)
 
         if not realm_profile:
             await interaction.response.send_message(
@@ -107,7 +104,7 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
     @app_commands.command(name="edit", description="Edit a Realm Profile")
     @app_commands.autocomplete(realm_name=realm_name_autocomplete)
     async def open_realm_panel(self, interaction: discord.Interaction, realm_name: str):
-        realm_profile = _get_active_realm_profile(realm_name)
+        realm_profile = guild_realm_profile(interaction.guild, realm_name)
         if not realm_profile:
             await interaction.response.send_message(
                 f"No active profile found for realm '{realm_name}'", ephemeral=True
@@ -132,14 +129,15 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
         description="Assign the stored owner for a realm profile.",
     )
     @app_commands.autocomplete(realm_name=realm_name_autocomplete)
-    @has_admin_level(3)
+    @app_commands.guild_only()
+    @app_commands.check(lambda i: discord_administrator(i.guild, i.user))
     async def assign_owner(
         self,
         interaction: discord.Interaction,
         realm_name: str,
         owner: discord.Member,
     ):
-        realm_profile = _get_active_realm_profile(realm_name)
+        realm_profile = guild_realm_profile(interaction.guild, realm_name)
         if not realm_profile:
             await interaction.response.send_message(
                 f"No active profile found for realm '{realm_name}'", ephemeral=True
@@ -162,7 +160,7 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
     )
     @app_commands.autocomplete(realm_name=realm_name_autocomplete)
     async def checkin(self, interaction: discord.Interaction, realm_name: str):
-        realm_profile = _get_active_realm_profile(realm_name)
+        realm_profile = guild_realm_profile(interaction.guild, realm_name)
         if not realm_profile:
             await interaction.response.send_message(
                 f"No active profile found for realm '{realm_name}'", ephemeral=True
@@ -188,7 +186,7 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
 
         record_realm_checkin(
             realm_profile,
-            interaction.guild_id,
+            interaction.guild,
             interaction.user,
             method="slash",
         )
@@ -202,7 +200,8 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
         name="checkin-status",
         description="Show realm monthly check-in status.",
     )
-    @has_admin_level(3)
+    @app_commands.guild_only()
+    @app_commands.check(lambda i: discord_administrator(i.guild, i.user))
     async def checkin_status(
         self,
         interaction: discord.Interaction,
@@ -210,11 +209,11 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
     ):
         checkin_month = current_checkin_month()
         checked_in, missing = get_checkin_status(
-            interaction.guild_id,
+            interaction.guild,
             include_archived=include_archived,
             checkin_month=checkin_month,
         )
-        query = RealmProfile.select().order_by(RealmProfile.realm_name)
+        query = guild_realm_profiles(interaction.guild).order_by(RealmProfile.realm_name)
         if not include_archived:
             query = query.where(RealmProfile.archived == False)
 
@@ -262,18 +261,22 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
         name="reset-checkins",
         description="Reset all realm monthly check-ins.",
     )
-    @has_admin_level(3)
+    @app_commands.guild_only()
+    @app_commands.check(lambda i: discord_administrator(i.guild, i.user))
     async def reset_checkins(self, interaction: discord.Interaction):
         checkin_month = current_checkin_month()
-        deleted = (
-            database.RealmCheckIn.delete()
-            .where(
-                (database.RealmCheckIn.guild_id == str(interaction.guild_id))
-                & (database.RealmCheckIn.checkin_month == checkin_month)
+        with database.db.atomic():
+            deleted = (
+                database.RealmCheckIn.delete()
+                .where(
+                    (database.RealmCheckIn.guild_id == str(interaction.guild_id))
+                    & (database.RealmCheckIn.checkin_month == checkin_month)
+                )
+                .execute()
             )
-            .execute()
-        )
-        RealmProfile.update(checkin=False, last_checkin_at=None).execute()
+            RealmProfile.update(checkin=False, last_checkin_at=None).where(
+                guild_realm_scope(interaction.guild)
+            ).execute()
         await interaction.response.send_message(
             f"✅ Reset {deleted} realm check-in record(s) for "
             f"{display_checkin_month(checkin_month)}.",
@@ -284,7 +287,8 @@ class RealmProfileCommands(app_commands.Group, name="realm-profile"):
         name="post-checkin",
         description="Post this month's realm check-in message now.",
     )
-    @has_admin_level(3)
+    @app_commands.guild_only()
+    @app_commands.check(lambda i: discord_administrator(i.guild, i.user))
     async def post_checkin(self, interaction: discord.Interaction, force: bool = False):
         if not interaction.guild:
             await interaction.response.send_message(

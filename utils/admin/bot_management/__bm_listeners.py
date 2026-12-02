@@ -29,12 +29,6 @@ class BotManagementListeners(commands.Cog):
         with database.db.connection_context():
             # _ensure_botdata_for_guild handles create/repair idempotently
             _ensure_botdata_for_guild(self.bot, guild)
-        # If you also want to set a default welcome channel immediately:
-        row = database.BotData.get_or_none(database.BotData.server_id == str(guild.id))
-        if row and (not getattr(row, "welcome_channel", None) or row.welcome_channel in ("", "0")):
-            row.welcome_channel = _first_welcome_channel_id(guild)
-            row.save()
-
     # Optional: log leaves or clean up if you store per-guild caches
     @commands.Cog.listener()
     async def on_guild_remove(self, guild: discord.Guild):

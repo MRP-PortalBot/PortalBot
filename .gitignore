@@ -15,4 +15,7 @@ DailyQuestions.txt
 *.txt
 .env
 .DS_Store
+!requirements.txt
+/logs/
+
 PortalBot Server Reference.docx

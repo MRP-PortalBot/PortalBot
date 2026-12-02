@@ -1,3 +1,5 @@
+from utils.core_features.__guild import module_enabled
+from utils.core_features.__branding import brand_embed
 # utils/level_system/__ls_listeners.py
 
 import discord
@@ -20,6 +22,8 @@ class LevelSystemListener(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
+        if message.guild is None or not module_enabled(message.guild.id, "levels"):
+            return
         # Ignore DMs and bot messages
         if message.author.bot or message.guild is None:
             return
@@ -203,7 +207,7 @@ class LevelSystemListener(commands.Cog):
                         embed.set_footer(text=f"User ID: {message.author.id}")
                         embed.set_thumbnail(url=message.author.display_avatar.url)
                         try:
-                            await log_channel.send(embed=embed)
+                            await log_channel.send(embed=brand_embed(embed, message.guild.id, "levels"))
                         except discord.Forbidden:
                             score_log.warning(
                                 f"Cannot send level-up embed to #{log_channel.name} (Missing permissions)."

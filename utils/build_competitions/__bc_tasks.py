@@ -20,6 +20,11 @@ class _BCScheduler(commands.Cog):
         except Exception as e:
             _log.exception(f"Scheduler error: {e}")
 
+    @_tick.before_loop
+    async def before_tick(self):
+        await self.bot.wait_until_ready()
+
+
 async def setup(bot: commands.Bot):
     await bot.add_cog(_BCScheduler(bot))
     _log.info("⏱️ Build competition scheduler started.")

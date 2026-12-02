@@ -1,30 +1,13 @@
 """Offline directory checks: python -m unittest discover -s tests."""
-import importlib
-import logging
-import os
-import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 
-# Import models without loading deployment credentials or connecting to MySQL.
-with patch.dict(os.environ, {
-    "database_username": "test", "database_password": "test",
-    "database_schema": "test", "database_ip": "localhost", "database_port": "3306",
-}), patch("dotenv.load_dotenv"), patch.dict(sys.modules, {
-    "utils.helpers.__logging_module": SimpleNamespace(get_log=logging.getLogger),
-}):
-    directory = importlib.import_module("utils.realm_profiles.__rp_directory")
-    database = importlib.import_module("utils.database.__database")
-    with patch.dict(sys.modules, {
-        "utils.realm_profiles.__rp_logic": SimpleNamespace(
-            create_realm_channel_link_view=None, generate_realm_profile_card=None,
-            save_image_from_url=None, _parse_world_start_date=None,
-        ),
-    }):
-        views = importlib.import_module("utils.realm_profiles.__rp_views")
+from utils.database import __database as database
+from utils.realm_profiles import __rp_directory as directory
+from utils.realm_profiles import __rp_views as views
 
 
 def profile(name, channel_id=1, **changes):
@@ -136,10 +119,11 @@ class DirectoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(view.children[0].options[0].default)
         application_view = views.ProfileSectionView(user, realm, "Apply")
         self.assertTrue(application_view.children[0].options[-1].default)
-        interaction = SimpleNamespace(user=user, response=SimpleNamespace(send_message=AsyncMock()))
-        with patch.object(views.RealmProfile, "get_or_none", return_value=realm), patch.object(
-            views, "_user_can_manage_realm", return_value=True
+        interaction = SimpleNamespace(user=user, guild=object(), response=SimpleNamespace(send_message=AsyncMock()))
+        with patch.object(views, "require_module", new=AsyncMock(return_value=True)), patch.object(views, "guild_realm_profiles") as scoped, patch.object(
+            views, "has_realm_operator_role", return_value=True
         ):
+            scoped.return_value.where.return_value.first.return_value = realm
             self.assertTrue(await view.interaction_check(interaction))
             realm.archived = True
             self.assertFalse(await view.interaction_check(interaction))
@@ -153,12 +137,13 @@ class DirectoryTests(unittest.IsolatedAsyncioTestCase):
         view = views.ProfileSectionView(user, realm, "Apply")
         selector = view.children[0]
         selector._values = ["Closed"]
-        interaction = SimpleNamespace(user=user,
+        interaction = SimpleNamespace(user=user, guild=SimpleNamespace(text_channels=[]),
             response=SimpleNamespace(edit_message=AsyncMock()),
             client=SimpleNamespace(dispatch=MagicMock()))
         with patch.object(views.RealmProfile, "update") as update, patch.object(
-            views.RealmProfile, "get_by_id", return_value=realm
-        ):
+            views, "guild_realm_profiles"
+        ) as scoped:
+            scoped.return_value.where.return_value.get.return_value = realm
             await selector.callback(interaction)
             self.assertEqual(list(update.call_args.args[0].values()), ["Closed"])
             update.return_value.where.return_value.execute.assert_called_once()

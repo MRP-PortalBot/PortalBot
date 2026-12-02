@@ -1,6 +1,10 @@
+import asyncio
 import io
+from pathlib import Path
+from types import SimpleNamespace
+from textwrap import wrap
 import discord
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 from discord import File, Embed, Member
 from utils.database import __database as database
 from utils.core_features.__common import (
@@ -8,22 +12,21 @@ from utils.core_features.__common import (
     get_user_rank,
     ensure_profile_exists,
 )
-from .__profile_views import RealmSelectionView
+from .__profile_service import association
+from utils.core_features.__branding import brand_embed
 
-# Constants
-FONT_PATH = "./data/fonts/Minecraft-Seven_v2-1.ttf"
-EMOJI_FONT_PATH = "./data/fonts/NotoColorEmoji-Regular.ttf"
-BACKGROUND_IMAGE_PATH = "./data/images/profilebackground4.png"
-PS_LOGO_PATH = "./data/images/ps-logo.png"
-XBOX_LOGO_PATH = "./data/images/xbox-logo.png"
-NS_LOGO_PATH = "./data/images/ns-logo.png"
+DATA = Path(__file__).resolve().parents[2] / "data"
+FONT_PATH = DATA / "fonts/Minecraft-Seven_v2-1.ttf"
+EMOJI_FONT_PATH = DATA / "fonts/NotoColorEmoji-Regular.ttf"
+BACKGROUND_IMAGE_PATH = DATA / "images/profilebackground4.png"
+PS_LOGO_PATH = DATA / "images/ps-logo.png"
+XBOX_LOGO_PATH = DATA / "images/xbox-logo.png"
+NS_LOGO_PATH = DATA / "images/ns-logo.png"
 
 AVATAR_SIZE = 145
 PADDING = 25
 TEXT_EXTRA_PADDING = PADDING * 2
 SMALL_PADDING = 10
-BAR_HEIGHT = 30
-RADIUS = 15
 TEXT_COLOR = (255, 255, 255, 255)
 SHADOW_COLOR = (0, 0, 0, 200)
 SHADOW_OFFSET = 2
@@ -32,72 +35,116 @@ SHADOW_OFFSET = 2
 # ───────────────────────── IMAGE PROFILE ─────────────────────────
 
 
-async def generate_profile_card(bot, interaction, profile):
-    if profile is None:
-        profile = interaction.user
-
-    if ensure_profile_exists(profile) is None:
-        return None, "An error occurred while loading your profile."
-
+async def generate_profile_card(member, player, *, own):
+    """Render the original card with only the data visible to this viewer."""
     try:
-        await interaction.response.defer()
-    except Exception:
-        pass
+        async with asyncio.timeout(3):
+            avatar = await (member.avatar or member.default_avatar).read()
+    except (discord.HTTPException, TimeoutError, OSError):
+        avatar = None
 
-    user_id = str(profile.id)
-    discordname = f"{profile.name}#{profile.discriminator}"
-    try:
-        database.db.connect(reuse_if_open=True)
-        profile_record, _ = database.PortalbotProfile.get_or_create(
-            DiscordLongID=user_id, defaults={"DiscordName": discordname}
-        )
-    except Exception:
-        return None, "An error occurred while loading your profile."
-    finally:
-        if not database.db.is_closed():
-            database.db.close()
-
-    image = Image.open(BACKGROUND_IMAGE_PATH).convert("RGBA").copy()
-
-    try:
-        avatar_asset = await profile.display_avatar.read()
-        avatar_image = Image.open(io.BytesIO(avatar_asset)).resize(
-            (AVATAR_SIZE, AVATAR_SIZE)
-        )
-        mask = Image.new("L", (AVATAR_SIZE, AVATAR_SIZE), 0)
-        draw_mask = ImageDraw.Draw(mask)
-        draw_mask.ellipse((0, 0, AVATAR_SIZE - 1, AVATAR_SIZE - 1), fill=255)
-        image.paste(avatar_image, (PADDING, PADDING - 10), mask)
-    except Exception:
-        return None, "Failed to load avatar image."
-
-    query, server_score, next_role_name = fetch_profile_data(
-        profile, interaction.guild_id
+    tag, verified = association(player)
+    consoles = SimpleNamespace(
+        XBOX=tag[:64],
+        xbox_verified=verified,
+        Playstation=player.Playstation if own else "",
+        Switch=player.Switch if own else "",
+        SwitchNNID=player.SwitchNNID if own else "",
     )
-    if query is None:
-        return None, "No profile found for this user."
+    # Stable stores these affiliations on the global profile, independent of the request guild.
+    realm_profile = player if own else None
+    card = render_profile_card(member.name, avatar, consoles, realm_profile)
+    identities = [f"Discord username: {member.name}", f"Discord display name: {player.DiscordName}"]
+    identities.append(f"Minecraft: {consoles.XBOX or 'Unlinked'}")
+    if consoles.XBOX and verified:
+        identities.append("Xbox account verified")
+    if own:
+        for label, value in (("PlayStation", player.Playstation), ("Nintendo Switch", player.Switch),
+                             ("Timezone", player.Timezone)):
+            if value and value != "None":
+                identities.append(f"{label}: {value}")
+        if realm_profile:
+            if realm_profile.RealmsJoined and realm_profile.RealmsJoined != "None":
+                identities.append(f"Realm member: {realm_profile.RealmsJoined}")
+            if realm_profile.RealmsAdmin and realm_profile.RealmsAdmin != "None":
+                identities.append(f"Realm operator: {realm_profile.RealmsAdmin}")
+    card.description = "\n".join(identities)[:1024]
+    return card
 
-    level, progress, next_level_score = calculate_progress(server_score)
-    rank = get_user_rank(interaction.guild_id, profile.id)
 
-    draw_text_and_progress(
-        image,
-        profile.name,
-        server_score,
-        level,
-        progress,
-        rank,
-        next_level_score,
-        next_role_name,
+def render_section_card(section, name, paragraphs, *, accent=None):
+    title_font, body_font, _, _ = load_fonts()
+    with Image.open(BACKGROUND_IMAGE_PATH) as background:
+        width, original_height = background.size
+        max_width = width - 2 * PADDING - 24
+        lines = []
+        for paragraph in paragraphs:
+            # Wrap by measured pixel width after a conservative character limit.
+            for candidate in wrap(paragraph, width=66):
+                while body_font.getlength(candidate) > max_width:
+                    shortened = len(candidate) - 1
+                    while body_font.getlength(candidate[:shortened]) > max_width:
+                        shortened -= 1
+                    lines.append(candidate[:shortened].rstrip())
+                    candidate = candidate[shortened:].lstrip()
+                lines.append(candidate)
+        line_height = 27
+        height = max(original_height, 128 + len(lines) * line_height)
+        image = ImageOps.fit(background.convert("RGBA"), (width, height))
+    shade = Image.new("RGBA", image.size)
+    draw = ImageDraw.Draw(shade)
+    draw.rounded_rectangle(
+        (PADDING, PADDING, width - PADDING, height - PADDING),
+        radius=17, fill=(11, 17, 23, 224),
     )
-    draw_console_usernames(image, query)
-    draw_realms_info(image, query)
+    image.alpha_composite(shade)
+    draw = ImageDraw.Draw(image)
+    x = PADDING + 12
+    draw_text_with_shadow(draw, x, 35, section, title_font)
+    draw_text_with_shadow(draw, x, 83, fitted_text(name, body_font, max_width), body_font)
+    color = (134, 190, 144) if accent is None else (
+        (accent >> 16) & 255, (accent >> 8) & 255, accent & 255,
+    )
+    draw.line((x, 107, width - x, 107), fill=color, width=2)
+    for index, line in enumerate(lines):
+        draw_text_with_shadow(draw, x, 118 + index * line_height, line, body_font)
+    output = io.BytesIO()
+    add_rounded_corners(image, radius=30).save(output, format="PNG")
+    output.seek(0)
+    return File(
+        fp=output, filename=f"profile_{section.lower()}.png",
+        description="\n".join([f"{section} · {name}", *paragraphs])[:1024],
+    )
+
+
+def render_profile_card(name, avatar, consoles, realm_profile):
+    with Image.open(BACKGROUND_IMAGE_PATH) as background:
+        image = background.convert("RGBA")
+    if avatar:
+        try:
+            with Image.open(io.BytesIO(avatar)) as asset:
+                avatar_image = asset.convert("RGBA").resize((AVATAR_SIZE, AVATAR_SIZE))
+            mask = Image.new("L", (AVATAR_SIZE, AVATAR_SIZE), 0)
+            ImageDraw.Draw(mask).ellipse((0, 0, AVATAR_SIZE - 1, AVATAR_SIZE - 1), fill=255)
+            image.paste(avatar_image, (PADDING, PADDING - 10), mask)
+        except OSError:
+            pass
+
+    draw = ImageDraw.Draw(image)
+    font, small_font, _, _ = load_fonts()
+    x = PADDING + AVATAR_SIZE + TEXT_EXTRA_PADDING
+    name = fitted_text(name, font, image.width - x - PADDING)
+    draw_text_with_shadow(draw, x, PADDING, name, font)
+    draw_text_with_shadow(draw, x, PADDING + 54, "Minecraft Realm Portal", small_font)
+
+    draw_console_usernames(image, consoles)
+    if realm_profile:
+        draw_realms_info(image, realm_profile)
     image = add_rounded_corners(image, radius=30)
-
-    buffer_output = io.BytesIO()
-    image.save(buffer_output, format="PNG")
-    buffer_output.seek(0)
-    return File(fp=buffer_output, filename="profile_card.png"), None
+    output = io.BytesIO()
+    image.save(output, format="PNG")
+    output.seek(0)
+    return File(fp=output, filename="profile_card.png")
 
 
 # ───────────────────────── EMBED PROFILE ─────────────────────────
@@ -160,81 +207,17 @@ async def generate_profile_embed(profile: Member, guild_id: int) -> Embed | None
             value=f"{query.Switch} - {query.SwitchNNID}",
             inline=False,
         )
-    if query.RealmsJoined != "None":
+    if legacy_realm_guild(guild_id) and query.RealmsJoined != "None":
         embed.add_field(
             name="🏰 Member of Realms", value=query.RealmsJoined, inline=False
         )
-    if query.RealmsAdmin != "None":
+    if legacy_realm_guild(guild_id) and query.RealmsAdmin != "None":
         embed.add_field(name="🛡️ Admin of Realms", value=query.RealmsAdmin, inline=False)
 
-    return embed
+    return brand_embed(embed, guild_id, "profile")
 
 
 # ───────────────────────── SUPPORTING ─────────────────────────
-
-
-def fetch_profile_data(profile, guild_id):
-    longid = str(profile.id)
-    try:
-        query = database.PortalbotProfile.get(
-            database.PortalbotProfile.DiscordLongID == longid
-        )
-    except database.PortalbotProfile.DoesNotExist:
-        return None, None, None
-
-    score_query = database.ServerScores.get_or_none(
-        (database.ServerScores.DiscordLongID == longid)
-        & (database.ServerScores.ServerID == str(guild_id))
-    )
-    server_score = score_query.Score if score_query else "N/A"
-    current_level = score_query.Level if score_query else 0
-
-    next_role_query = (
-        database.LeveledRoles.select()
-        .where(
-            (database.LeveledRoles.ServerID == str(guild_id))
-            & (database.LeveledRoles.LevelThreshold > current_level)
-        )
-        .order_by(database.LeveledRoles.LevelThreshold.asc())
-        .first()
-    )
-    next_role_name = next_role_query.RoleName if next_role_query else "None"
-    return query, server_score, next_role_name
-
-
-def calculate_progress(server_score):
-    return calculate_level(server_score) if isinstance(server_score, int) else (0, 0, 0)
-
-
-def draw_text_and_progress(
-    image, username, score, level, progress, rank, next_score, next_role
-):
-    draw = ImageDraw.Draw(image)
-    font, small_font, _, _ = load_fonts()
-
-    x = PADDING + AVATAR_SIZE + TEXT_EXTRA_PADDING
-    y = PADDING
-    draw_text_with_shadow(draw, x, y, username, font)
-
-    rank_text = f"#{rank}"
-    rank_x = image.width - 10 - PADDING - font.getbbox(rank_text)[2]
-    draw_text_with_shadow(draw, rank_x, y, rank_text, font)
-
-    progress_y = y + 65
-    bar_width = image.width - x - PADDING - 10
-    draw_progress_bar(draw, x, progress_y, progress, bar_width, score, next_score)
-
-    y_below = progress_y + BAR_HEIGHT + 10
-    draw_text_with_shadow(draw, x, y_below, "Server Score ⤴", small_font)
-    role_text = f"Next Role: {next_role}"
-    role_text_width = small_font.getbbox(role_text)[2]
-    draw_text_with_shadow(
-        draw,
-        image.width - 10 - PADDING - role_text_width,
-        y_below,
-        role_text,
-        small_font,
-    )
 
 
 def draw_console_usernames(image, query):
@@ -248,13 +231,18 @@ def draw_console_usernames(image, query):
         ("PlayStation", PS_LOGO_PATH, query.Playstation),
         ("Nintendo Switch", NS_LOGO_PATH, query.Switch),
     ]
-    for _, path, username in consoles:
+    for console, path, username in consoles:
         if username and username != "None":
             try:
                 logo = Image.open(path).resize((24, 24))
                 image.paste(logo, (x, y), logo)
             except Exception:
                 pass
+            if console == "Xbox" and query.xbox_verified:
+                check = [(x + 29, y + 12), (x + 33, y + 16), (x + 41, y + 7)]
+                draw.line(check, fill=(13, 48, 29, 255), width=5, joint="curve")
+                draw.line(check, fill=(134, 255, 159, 255), width=3, joint="curve")
+            username = fitted_text(username, smallest_font, image.width - x - PADDING)
             draw_text_with_shadow(draw, x + 5, y + 26, username, smallest_font)
             y += 50
 
@@ -263,70 +251,49 @@ def draw_console_usernames(image, query):
 
 
 def draw_realms_info(image, query):
-    draw = ImageDraw.Draw(image)
-    _, small_font, _, _ = load_fonts()
-    overlay = Image.new("RGBA", image.size, (255, 255, 255, 0))
-    overlay_draw = ImageDraw.Draw(overlay)
+    _, heading, body, _ = load_fonts()
+    overlay = Image.new("RGBA", image.size)
+    draw = ImageDraw.Draw(overlay)
+    left, right = 206, image.width - 30
+    center = (left + right) / 2
+    width = right - left - 32
+    sections = (("Realms as OP:", query.RealmsAdmin), ("Realms as Member:", query.RealmsJoined))
 
-    x = PADDING + AVATAR_SIZE + TEXT_EXTRA_PADDING
-    y = image.height - 175
-    max_width = image.width - PADDING - x - 10
-
-    def draw_wrapped(draw, text, font, x, y, max_width):
-        words, line = text.split(), ""
-        for word in words:
-            test = f"{line} {word}".strip()
-            if font.getlength(test) <= max_width:
-                line = test
+    for index, (title, stored) in enumerate(sections):
+        top = 107 + index * 111
+        bottom = top + 104
+        draw.rounded_rectangle((left, top, right, bottom), radius=15, fill=(0, 0, 0, 88))
+        names = [name.strip() for name in (stored or "").split(",") if name.strip() and name.strip() != "None"]
+        lines = []
+        for name in names:
+            label = fitted_text(name, body, width)
+            if lines and body.getlength(f"{lines[-1]}, {label}") <= width:
+                lines[-1] = f"{lines[-1]}, {label}"
             else:
-                draw.text((x, y), line, font=font, fill=TEXT_COLOR)
-                y += 20
-                line = word
-        if line:
-            draw.text((x, y), line, font=font, fill=TEXT_COLOR)
-        return y + 20
-
-    def draw_section(title, realms):
-        nonlocal y
-        if realms and realms != "None":
-            draw_text_with_shadow(draw, x, y, title, small_font)
-            y += 25
-            box_y0 = y - 32
-            box_y1 = box_y0 + 30
-            overlay_draw.rounded_rectangle(
-                [x - 7, box_y0, image.width - PADDING - 10, box_y1],
-                radius=15,
-                fill=(0, 0, 0, 50),
-            )
-            text = ", ".join(realm.strip() for realm in realms.split(","))
-            y = draw_wrapped(draw, text, small_font, x, y, max_width)
-
-    draw_section("Realms as OP:", query.RealmsAdmin)
-    y += 15
-    draw_section("Realms as Member:", query.RealmsJoined)
+                lines.append(label)
+        if len(lines) > 4:
+            lines = [*lines[:3], "More in the card description"]
+        text = [(title, heading, 0)] + [
+            (line, body, 24 + row * 17) for row, line in enumerate(lines or ["None listed"])
+        ]
+        text_top = heading.getbbox(title)[1]
+        last_line, last_font, last_offset = text[-1]
+        text_bottom = last_offset + last_font.getbbox(last_line)[3]
+        baseline = round((top + bottom - text_top - text_bottom) / 2)
+        for line, font, offset in text:
+            line_left, _, line_right, _ = font.getbbox(line)
+            line_x = round(center - (line_left + line_right) / 2)
+            draw_text_with_shadow(draw, line_x, baseline + offset, line, font)
     image.alpha_composite(overlay)
 
 
-def draw_progress_bar(draw, x, y, progress, width, current, max_score):
-    draw.rounded_rectangle(
-        [(x, y), (x + width, y + BAR_HEIGHT)],
-        radius=RADIUS,
-        fill=(50, 50, 50, 255),
-    )
-    fill_width = int(width * progress)
-    draw.rounded_rectangle(
-        [(x, y), (x + fill_width, y + BAR_HEIGHT)],
-        radius=RADIUS,
-        fill=(29, 188, 101, 255),
-    )
-
-    font = ImageFont.truetype(FONT_PATH, 25)
-    text = f"{current} / {max_score}"
-    text_bbox = font.getbbox(text)
-    text_x = x + (width // 2) - ((text_bbox[2] - text_bbox[0]) // 2)
-    ascent, descent = font.getmetrics()
-    text_y = y + (BAR_HEIGHT // 2) - ((ascent + descent) // 2)
-    draw_text_with_shadow(draw, text_x, text_y, text, font)
+def fitted_text(text, font, width):
+    text = text.replace("\n", " ").replace("\r", " ")
+    if font.getlength(text) <= width:
+        return text
+    while text and font.getlength(text + "...") > width:
+        text = text[:-1]
+    return text + "..."
 
 
 def draw_text_with_shadow(draw, x, y, text, font):

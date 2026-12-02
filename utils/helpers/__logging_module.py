@@ -74,7 +74,7 @@ def get_log(
         # File handler for daily logs
         file_name = datetime.now().strftime("%Y-%m-%d.log")
         file_path = os.path.join(log_dir, file_name)
-        file_handler = logging.FileHandler(file_path)
+        file_handler = logging.FileHandler(file_path, encoding="utf-8")
         file_handler.setFormatter(
             logging.Formatter(
                 "%(asctime)s [%(levelname)s] %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S"

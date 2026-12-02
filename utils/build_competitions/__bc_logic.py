@@ -1,4 +1,8 @@
 from __future__ import annotations
+from utils.core_features.__guild import module_enabled
+from utils.core_features.__branding import brand_embed
+from peewee import IntegrityError
+from utils.core_features.__guild import guild_member
 import datetime
 from typing import List, Tuple, Optional
 
@@ -112,7 +116,12 @@ async def create_forum_submission(
 # ---------------- voting ----------------
 
 async def record_vote(inter: discord.Interaction, season_id: int, entry_id: int) -> str:
-    season = database.BuildSeason.get_or_none(database.BuildSeason.id == season_id)
+    if not guild_member(inter.guild, inter.user):
+        return "Voting is only available to members of this server."
+    season = database.BuildSeason.get_or_none(
+        (database.BuildSeason.id == season_id)
+        & (database.BuildSeason.guild_id == str(inter.guild.id))
+    )
     if not season or season.status != "voting":
         return "Voting is not open."
     entry = database.BuildEntry.get_or_none(
@@ -124,7 +133,7 @@ async def record_vote(inter: discord.Interaction, season_id: int, entry_id: int)
         return "You cannot vote for your own entry."
     try:
         database.BuildVote.create(season=season, entry=entry, voter_id=str(inter.user.id))
-    except Exception:
+    except IntegrityError:
         return "You already cast a vote this season."
     return "Your vote has been recorded."
 
@@ -174,7 +183,7 @@ async def post_ballot(bot: discord.Client, guild: discord.Guild, season: databas
         reason=f"Ballot opened for season {season.id}",
     )
     thread: discord.Thread = created.thread if hasattr(created, "thread") else created
-    await thread.send(embed=embed, view=view)  # place the buttons as the first reply (clean split: intro + UI)
+    await thread.send(embed=brand_embed(embed, guild.id, "build"), view=view)  # place the buttons as the first reply (clean split: intro + UI)
 
 async def announce_winners(bot: discord.Client, guild: discord.Guild, season: database.BuildSeason):
     """
@@ -215,7 +224,7 @@ async def announce_winners(bot: discord.Client, guild: discord.Guild, season: da
     embed.add_field(name="Entry link", value=f"https://discord.com/channels/{guild.id}/{winner.thread_id}")
 
     if ballot_thread:
-        await ballot_thread.send("Results are in! 🏆", embed=embed)
+        await ballot_thread.send("Results are in! 🏆", embed=brand_embed(embed, guild.id, "build"))
     else:
         await forum.create_thread(
             name=f"Results — {season.theme}",
@@ -241,6 +250,8 @@ async def announce_winners(bot: discord.Client, guild: discord.Guild, season: da
 async def process_scheduled_events(bot: discord.Client):
     now = datetime.datetime.utcnow()
     for season in database.BuildSeason.select():
+        if not module_enabled(season.guild_id, "build"):
+            continue
         try:
             if season.status == "scheduled" and now >= season.submission_start:
                 season.status = "submissions"; season.save()

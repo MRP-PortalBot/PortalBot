@@ -1,3 +1,4 @@
+from utils.core_features.__branding import brand_embed
 import asyncio
 import time
 import psutil
@@ -30,6 +31,10 @@ class UtilityCommands(app_commands.Group):
     async def check_reminders(self):
         await run_reminder_loop(self.bot)
 
+    @check_reminders.before_loop
+    async def before_reminders(self):
+        await self.bot.wait_until_ready()
+
     # ========== /utility ping ==========
     @app_commands.command(name="ping", description="Ping the bot")
     async def ping(self, interaction: discord.Interaction):
@@ -61,7 +66,7 @@ class UtilityCommands(app_commands.Group):
                 icon_url=interaction.user.display_avatar.url,
             )
 
-            await interaction.response.send_message(embed=embed)
+            await interaction.response.send_message(embed=brand_embed(embed, interaction.guild_id, "utility"))
         except Exception as e:
             _log.error(f"Error in /ping command: {e}")
             await interaction.response.send_message(

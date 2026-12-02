@@ -29,13 +29,28 @@ PANEL_PADDING = 18
 DATE_FORMATS = ("%Y-%m-%d", "%m/%d/%Y", "%m-%d-%Y", "%B %d, %Y", "%b %d, %Y")
 
 
+def guild_realm_scope(guild):
+    channel_ids = [str(channel.id) for channel in guild.text_channels] if guild else []
+    return RealmProfile.channel_id.in_(channel_ids)
+
+
+def guild_realm_profiles(guild):
+    return RealmProfile.select().where(guild_realm_scope(guild))
+
+
+def guild_realm_profile(guild, realm_name):
+    return guild_realm_profiles(guild).where(
+        (RealmProfile.realm_name == realm_name) & (RealmProfile.archived == False)
+    ).first()
+
+
 async def realm_name_autocomplete(interaction: discord.Interaction, current: str):
     """
     Return autocomplete choices for realm names based on current input.
     """
     names = [
         r.realm_name
-        for r in RealmProfile.select()
+        for r in guild_realm_profiles(interaction.guild)
         .where(RealmProfile.archived == False)
         .order_by(RealmProfile.realm_name)
     ]
@@ -576,7 +591,7 @@ async def generate_realm_profile_card(
     """
     Builds and returns the realm profile card with banner/logo and overlaid text.
     """
-    profile = RealmProfile.get_or_none(RealmProfile.realm_name == realm_name)
+    profile = guild_realm_profile(interaction.guild, realm_name)
     if not profile:
         return None, "Invalid realm name provided."
 
@@ -640,7 +655,7 @@ async def update_realm_logo_attachment(
         path = f"./data/images/realms/logos/{realm_name}_logo.png"
         await attachment.save(path)
 
-        profile = RealmProfile.get_or_none(RealmProfile.realm_name == realm_name)
+        profile = guild_realm_profile(interaction.guild, realm_name)
         if profile:
             profile.logo_url = path
             profile.save()
@@ -672,7 +687,7 @@ async def update_realm_banner_attachment(
         path = f"./data/images/realms/banners/{realm_name}_banner.png"
         await attachment.save(path)
 
-        profile = RealmProfile.get_or_none(RealmProfile.realm_name == realm_name)
+        profile = guild_realm_profile(interaction.guild, realm_name)
         if profile:
             profile.banner_url = path
             profile.save()
@@ -708,7 +723,9 @@ def ensure_realm_profile_exists(realm_name: str) -> RealmProfile:
 
 
 def has_realm_operator_role(member: discord.Member, realm_name: str) -> bool:
-    profile = RealmProfile.get_or_none(RealmProfile.realm_name == realm_name)
+    profile = guild_realm_profile(getattr(member, "guild", None), realm_name)
+    if profile is None:
+        return False
     member_roles = getattr(member, "roles", [])
 
     if profile and getattr(profile, "op_role_id", None):

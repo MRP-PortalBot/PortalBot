@@ -3,6 +3,8 @@
 import asyncio
 
 import discord
+from utils.core_features.__guild import module_enabled
+from utils.core_features.__branding import brand_embed
 from discord.ext import commands, tasks
 
 from utils.database.__database import RealmProfile
@@ -69,7 +71,13 @@ def same_embed(left, right):
     # Discord adds serialization metadata; compare just the authored content.
     def content(embed):
         data = embed.to_dict()
-        return {key: data.get(key) for key in ("title", "description", "color", "fields", "footer")}
+        content = {key: data.get(key) for key in ("title", "description", "color", "fields")}
+        for key, attributes in {
+            "author": ("name", "url", "icon_url"), "footer": ("text", "icon_url"),
+            "thumbnail": ("url",), "image": ("url",),
+        }.items():
+            content[key] = {name: data.get(key, {}).get(name) for name in attributes}
+        return content
     return content(left) == content(right)
 
 
@@ -103,16 +111,19 @@ class RealmDirectoryCog(commands.Cog):
     async def sync(self):
         async with self._lock:
             channel = self.bot.get_channel(DIRECTORY_CHANNEL_ID)
-            if not isinstance(channel, discord.TextChannel):
+            if not isinstance(channel, discord.TextChannel) or not module_enabled(channel.guild.id, "realm_profiles"):
                 return False
             try:
                 # Fetch channels to avoid removing entries because of a stale cache.
                 channels = {c.id: c for c in await channel.guild.fetch_channels()
                             if isinstance(c, discord.TextChannel)}
-                profiles = list(RealmProfile.select().where(RealmProfile.archived == False))
-                await reconcile_messages(
-                    channel, self.bot.user.id, directory_embeds(profiles, channels)
-                )
+                profiles = list(RealmProfile.select().where(
+                    (RealmProfile.archived == False)
+                    & RealmProfile.channel_id.in_([str(channel_id) for channel_id in channels])
+                ))
+                embeds = [brand_embed(embed, channel.guild.id, "realm_profiles", keep_footer=True)
+                          for embed in directory_embeds(profiles, channels)]
+                await reconcile_messages(channel, self.bot.user.id, embeds)
                 return True
             except Exception:
                 # Leave the loop alive so transient database/API failures retry.

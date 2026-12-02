@@ -1,3 +1,4 @@
+from utils.core_features.__branding import brand_embed
 import discord
 from utils.database import __database as database
 from utils.helpers.__logging_module import get_log
@@ -109,6 +110,7 @@ async def update_rule_embed(guild: discord.Guild):
 
         embed.set_footer(text="Last updated")
         embed.timestamp = discord.utils.utcnow()
+        embed = brand_embed(embed, guild.id, "rules")
 
         # Update or post new
         if bot_data.rule_message_id != "0":
