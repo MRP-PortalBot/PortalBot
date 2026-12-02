@@ -15,12 +15,12 @@ from PIL import Image, ImageDraw, ImageOps
 from utils.core_features.__branding import resolve_branding
 from utils.core_features.__common import calculate_level, get_user_rank
 from utils.core_features.__guild import module_enabled
-from utils.database.__database import LeveledRoles, ServerScores
+from utils.database.__database import LeveledRoles, RealmCheckIn, ServerScores
 from utils.database.__guild_models import CommunityCardSettings
 
 from .__profile_service import association
 from .__profile_logic import (
-    BACKGROUND_IMAGE_PATH, add_rounded_corners, draw_text_with_shadow, fitted_text, load_fonts,
+    BACKGROUND_IMAGE_PATH, XBOX_LOGO_PATH, add_rounded_corners, draw_text_with_shadow, fitted_text, load_fonts,
 )
 
 
@@ -228,12 +228,26 @@ def level_rows(member, profile, selected):
 register_community_fields("levels", {key: FIELDS[key] for key in LEVEL_FIELDS}, level_rows)
 
 
-def render_community_card(title, fields, values, *, accent, background, avatar, logo, gamertag=""):
-    width, left, right = 767, 16, 206
+def last_manual_checkin(guild_id, member_id):
+    return RealmCheckIn.select(RealmCheckIn.checked_in_at).where(
+        (RealmCheckIn.guild_id == str(guild_id))
+        & (RealmCheckIn.checked_in_by_id == str(member_id))
+        & RealmCheckIn.method.in_(("reaction", "slash"))
+    ).order_by(RealmCheckIn.checked_in_at.desc()).first()
+
+
+def render_community_card(
+    title, fields, values, *, accent, background, avatar, logo, gamertag="", verified=False, checkin=None,
+):
+    width, height = 767, 345
+    left, right = 16, 206
     edge = width - 30  # Leave the default portal's dark right border exposed.
     portrait = image_asset(avatar, (144, 144)) if "avatar" in fields else None
-    badge = image_asset(logo, (44, 44)) if "logo" in fields else None
-    header = [key for key in fields if key in {"nickname", "community"} and values.get(key)]
+    badge = image_asset(logo, (26, 26)) if "logo" in fields else None
+    community_name = values["community"][0][0] if values.get("community") else ""
+    nickname = values["nickname"][0][0] if values.get("nickname") else ""
+    branding_height = 38 if badge or community_name else 0
+    header_y = 16 + branding_height + (7 if branding_height else 0)
     membership = [key for key in fields if key in {"joined", "status"} and values.get(key)]
     metadata = [key for key in fields if key in {"level", "rank"} and values.get(key)]
     progress = values["progress"][0][0] if values.get("progress") else None
@@ -245,16 +259,22 @@ def render_community_card(title, fields, values, *, accent, background, avatar, 
     details = [(FIELDS[key] if index == 0 else "", str(value), color)
                for key in detail_fields for index, (value, color) in enumerate(values[key])]
 
-    sidebar_height = (155 if portrait else 0) + 44 * (len(membership) + bool(gamertag))
+    sidebar_height = (155 if portrait else 0) + 44 * (len(membership) + (checkin is not None))
     if not sidebar_height:
         right = left
-    header_height = (25 + (21 if title else 0)
-                     + sum(41 if key == "nickname" else 25 for key in header))
-    header_height = max(header_height, 66 if badge else 54 if metadata else 38)
+    header_height = max(
+        18 + (19 if title else 0) + (41 if nickname else 0) + (25 if gamertag else 0),
+        54 if metadata else 38,
+    )
     stats_height = 64 if progress else 44 if xp else 0
-    details_y = 16 + header_height + (stats_height + 8 if stats_height else 0) + 8
-    details_height = 20 + ((len(details) + 1) // 2) * 43 if details else 0
-    height = max(16 + sidebar_height + 16, details_y + details_height + 16)
+    stats_y = header_y + header_height + 8
+    details_y = stats_y + (stats_height + 8 if stats_height else 0)
+    max_details = max(0, (height - 16 - details_y - 12) // 38) * 2
+    total_details = len(details)
+    if len(details) > max_details and max_details:
+        details = [*details[:max_details - 1], ("", f"+{total_details - max_details + 1} more", None)]
+    details = details[:max_details]
+    details_height = 12 + ((len(details) + 1) // 2) * 38 if details else 0
     image = image_asset(background, (width, height))
     if image is None:
         with Image.open(BACKGROUND_IMAGE_PATH) as artwork:
@@ -271,8 +291,9 @@ def render_community_card(title, fields, values, *, accent, background, avatar, 
 
     if sidebar_height:
         backing.rounded_rectangle((sidebar_left, 16, sidebar_right, height - 16), radius=20, fill=panel)
-    backing.rounded_rectangle((right, 16, edge, 16 + header_height), radius=18, fill=panel)
-    stats_y = 16 + header_height + 8
+    if branding_height:
+        backing.rounded_rectangle((right, 16, edge, 16 + branding_height), radius=13, fill=panel)
+    backing.rounded_rectangle((right, header_y, edge, header_y + header_height), radius=16, fill=panel)
     if stats_height:
         backing.rounded_rectangle((right, stats_y, edge, stats_y + stats_height), radius=17, fill=secondary)
     if details:
@@ -288,8 +309,9 @@ def render_community_card(title, fields, values, *, accent, background, avatar, 
             avatar_x = (sidebar_left + sidebar_right - portrait.width) // 2
             image.paste(portrait, (avatar_x, y), mask)
             y += 155
-        fields_on_left = [("Xbox Gamertag", gamertag)] if gamertag else []
-        fields_on_left.extend((FIELDS[key], str(values[key][0][0])) for key in membership)
+        fields_on_left = [(FIELDS[key], str(values[key][0][0])) for key in membership]
+        if checkin is not None:
+            fields_on_left.append(("Last Check-in:", checkin))
         for label, value in fields_on_left:
             draw_text_with_shadow(draw, sidebar_left + 13, y, label, small_font)
             value = fitted_text(value, body_font, sidebar_right - sidebar_left - 26)
@@ -297,26 +319,44 @@ def render_community_card(title, fields, values, *, accent, background, avatar, 
             y += 44
 
     x = right + 13
-    y = 24
-    reserved = (118 if metadata else 0) + (58 if badge else 0)
+    if branding_height:
+        brand_x = x
+        if badge:
+            image.paste(badge, (x, 22), badge)
+            brand_x += 35
+        if community_name:
+            label = fitted_text(str(community_name), body_font, edge - brand_x - 13)
+            draw_text_with_shadow(draw, brand_x, 24, label, body_font)
+
+    y = header_y + 5
+    reserved = 118 if metadata else 0
     text_width = edge - x - 13 - reserved
     if title:
         draw_text_with_shadow(draw, x, y, fitted_text(title, small_font, text_width), small_font)
-        y += 21
-    for key in header:
-        font = title_font if key == "nickname" else body_font
-        line = fitted_text(str(values[key][0][0]), font, text_width)
-        draw_text_with_shadow(draw, x, y, line, font)
-        y += 41 if key == "nickname" else 25
-    draw.line((x, 16 + header_height - 8, edge - 13, 16 + header_height - 8), fill=accent, width=2)
-    if metadata:
-        for index, key in enumerate(metadata):
-            prefix = "Level" if key == "level" else "Rank"
-            line = fitted_text(f"{prefix} {values[key][0][0]}", small_font, 104)
-            draw_text_with_shadow(draw, edge - 13 - small_font.getlength(line), 24 + index * 20, line, small_font)
-    if badge:
-        logo_x = edge - 175 if metadata else edge - 57
-        image.paste(badge, (logo_x, 22), badge)
+        y += 19
+    if nickname:
+        draw_text_with_shadow(draw, x, y, fitted_text(str(nickname), title_font, text_width), title_font)
+        y += 41
+    if gamertag:
+        with Image.open(XBOX_LOGO_PATH) as source:
+            xbox_logo = source.convert("RGBA").resize((20, 20), Image.Resampling.LANCZOS)
+        image.paste(xbox_logo, (x, y), xbox_logo)
+        tag_x = x + 27
+        text = fitted_text(gamertag, body_font, text_width - 27 - (21 if verified else 0))
+        draw_text_with_shadow(draw, tag_x, y - 1, text, body_font)
+        if verified:
+            check_x = round(tag_x + body_font.getlength(text)) + 7
+            points = [(check_x, y + 11), (check_x + 4, y + 15), (check_x + 12, y + 6)]
+            draw.line(points, fill=(13, 48, 29), width=5, joint="curve")
+            draw.line(points, fill=(134, 255, 159), width=3, joint="curve")
+    accent_y = header_y + header_height - 6
+    draw.line((x, accent_y, edge - 13, accent_y), fill=accent, width=2)
+    for index, key in enumerate(metadata):
+        prefix = "Level" if key == "level" else "Rank"
+        line = fitted_text(f"{prefix} {values[key][0][0]}", small_font, 104)
+        draw_text_with_shadow(
+            draw, edge - 13 - small_font.getlength(line), header_y + 8 + index * 20, line, small_font,
+        )
 
     if stats_height:
         y = stats_y
@@ -355,7 +395,7 @@ def render_community_card(title, fields, values, *, accent, background, avatar, 
         cell_width = (edge - right - 26) // 2
         for index, (label, value, color) in enumerate(details):
             col_x = x + (index % 2) * cell_width
-            row_y = details_y + 10 + (index // 2) * 43
+            row_y = details_y + 5 + (index // 2) * 38
             if label:
                 draw_text_with_shadow(draw, col_x, row_y, label, small_font)
             if color:
@@ -368,7 +408,9 @@ def render_community_card(title, fields, values, *, accent, background, avatar, 
     output.seek(0)
     description = [title or "Community Profile"]
     if gamertag:
-        description.append(f"Xbox gamertag: {gamertag}")
+        description.append(f"Xbox gamertag: {gamertag}" + (" (verified)" if verified else ""))
+    if checkin is not None:
+        description.append(f"Last check-in: {checkin}")
     for key in fields:
         if values.get(key):
             text = (f"{progress.fraction:.0%}" if key == "progress" and not xp else
@@ -379,7 +421,7 @@ def render_community_card(title, fields, values, *, accent, background, avatar, 
     return discord.File(output, filename="community_profile.png", description="\n".join(description)[:1024])
 
 
-async def generate_community_card(member, profile):
+async def generate_community_card(member, profile, *, own=False):
     guild = member.guild
     settings = card_settings(guild.id)
     visible = set(json.loads(settings.visible))
@@ -391,7 +433,11 @@ async def generate_community_card(member, profile):
     logo = settings.logo or branding.get("thumbnail") or branding.get("author_icon")
     accent = settings.accent if settings.accent is not None else branding.get("color", 0x77CBAC)
     title = settings.title
-    gamertag, _ = association(profile.player)
+    gamertag, verified = association(profile.player)
+    checkin = None
+    if own and module_enabled(guild.id, "realm_profiles"):
+        latest = last_manual_checkin(guild.id, member.id)
+        checkin = f"{latest.checked_in_at:%b %d, %Y}" if latest else "None yet"
     async with httpx.AsyncClient(timeout=4, trust_env=False, follow_redirects=False) as client:
         avatar_data, logo_data, art_data = await asyncio.gather(
             read_asset(member.display_avatar if "avatar" in fields else None),
@@ -406,4 +452,5 @@ async def generate_community_card(member, profile):
     return render_community_card(
         title, fields, values, accent=((accent >> 16) & 255, (accent >> 8) & 255, accent & 255),
         background=art_data, avatar=avatar_data, logo=logo_data, gamertag=gamertag[:64],
+        verified=verified, checkin=checkin,
     )

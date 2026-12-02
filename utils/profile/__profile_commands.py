@@ -389,7 +389,7 @@ async def show_display_card(interaction, member, card):
         file = await generate_profile_card(member, player, own=member.id == interaction.user.id)
     else:
         _, profile = service.refresh_member(member)
-        file = await generate_community_card(member, profile)
+        file = await generate_community_card(member, profile, own=member.id == interaction.user.id)
     await interaction.edit_original_response(
         attachments=[file], view=ProfileCardSwitch(interaction, member.id, card),
     )

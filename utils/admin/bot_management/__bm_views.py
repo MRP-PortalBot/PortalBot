@@ -297,7 +297,7 @@ class GuildConfigPanel(discord.ui.View):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         _, profile = refresh_member(interaction.user)
-        card = await generate_community_card(interaction.user, profile)
+        card = await generate_community_card(interaction.user, profile, own=True)
         await interaction.edit_original_response(attachments=[card])
 
     async def confirm_feature_reset(self, interaction):
