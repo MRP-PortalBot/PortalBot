@@ -17,6 +17,7 @@ async def setup(bot: commands.Bot):
     await __ls_listeners.setup(bot)
 
     # Load Weekly event scheduler
-    await __ls_scheduler.setup(bot)
+    if not getattr(bot, "core_database", None):
+        await __ls_scheduler.setup(bot)
 
     _log.info("🏅 Level System fully initialized (commands + listeners).")

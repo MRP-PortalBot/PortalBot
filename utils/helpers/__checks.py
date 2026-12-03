@@ -11,6 +11,7 @@ import logging
 
 from utils.database import __database as database
 from utils.core_features.__guild import platform_administrator
+from utils.database.core_configuration import CoreConfiguration
 
 _log = logging.getLogger(__name__)
 
@@ -33,8 +34,15 @@ def has_admin_level(required_level: int):
             return obj.user.id
         return None
 
-    def check_permission(user_id: int) -> bool:
+    async def check_permission(context) -> bool:
         """Check if the given user ID has the required admin tier."""
+        user_id = get_user_id(context)
+        if user_id is None:
+            return False
+        bot = context.client if isinstance(context, Interaction) else context.bot
+        core = getattr(bot, "core_database", None)
+        if core is not None:
+            return await CoreConfiguration(core).permit_tier(user_id) >= required_level
         try:
             result = platform_administrator(user_id, tier=required_level)
             _log.info(
@@ -48,7 +56,7 @@ def has_admin_level(required_level: int):
     def decorator(func: Callable):
         """Actual decorator logic"""
         if isinstance(func, app_commands.Command):
-            return app_commands.check(lambda i: check_permission(get_user_id(i)))(func)
+            return app_commands.check(check_permission)(func)
 
         @wraps(func)
         async def wrapper(*args, **kwargs):
@@ -60,7 +68,7 @@ def has_admin_level(required_level: int):
                 return
 
             user_id = get_user_id(ctx_or_interaction)
-            if user_id and check_permission(user_id):
+            if user_id and await check_permission(ctx_or_interaction):
                 return await func(*args, **kwargs)
 
             _log.warning(f"Permission denied for {func.__name__} by user {user_id}")
@@ -73,7 +81,7 @@ def has_admin_level(required_level: int):
                     "You do not have permission to use this command.", ephemeral=True
                 )
 
-        return commands.check(lambda ctx: check_permission(get_user_id(ctx)))(wrapper)
+        return commands.check(check_permission)(wrapper)
 
     return decorator
 

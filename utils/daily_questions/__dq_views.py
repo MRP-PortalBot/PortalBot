@@ -2,6 +2,8 @@ from utils.core_features.__guild import guild_config, guild_member, module_enabl
 # utils/MRP_Cogs/daily_questions/dq_views.py
 
 import discord
+from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD, CoreConfiguration
+from utils.database.core_questions import CoreQuestions
 from discord import ui
 from datetime import datetime
 from utils.database import __database as database
@@ -125,7 +127,7 @@ class QuestionVoteView(discord.ui.View):
         self.question_id = question_id
 
         question = None
-        if question_id is not None:
+        if question_id is not None and getattr(bot, "core_database", None) is None:
             question = database.Question.get(display_order=question_id)
 
         self.upvote_count = question.upvotes if question else 0
@@ -158,8 +160,15 @@ class QuestionVoteView(discord.ui.View):
             self.add_item(self.suggest_button)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if guild_member(interaction.guild, interaction.user) and module_enabled(interaction.guild_id, "daily_questions"):
-            return True
+        if guild_member(interaction.guild, interaction.user):
+            core = getattr(self.bot, "core_database", None)
+            if core:
+                if (interaction.guild_id, interaction.channel_id) == (BETA_GUILD, BETA_CHANNEL):
+                    config = await CoreConfiguration(core).guild(interaction.guild_id)
+                    if config and config.module_enabled("daily_questions"):
+                        return True
+            elif module_enabled(interaction.guild_id, "daily_questions"):
+                return True
         await interaction.response.send_message("Daily questions are unavailable here.", ephemeral=True)
         return False
 
@@ -170,6 +179,22 @@ class QuestionVoteView(discord.ui.View):
         await self._handle_vote(interaction, "down")
 
     async def _handle_vote(self, interaction: discord.Interaction, vote_type: str):
+        core = getattr(self.bot, "core_database", None)
+        if core:
+            message = interaction.message
+            if message is None or self.bot.user is None or message.author.id != self.bot.user.id:
+                await self._send_vote_error(interaction)
+                return
+            result = await CoreQuestions(core).toggle_vote(
+                interaction.guild_id, interaction.channel_id, message.id, interaction.user.id, vote_type,
+            )
+            if result is None:
+                await self._send_vote_error(interaction)
+                return
+            self.upvote_button.label = f"👍 {result['upvotes']}"
+            self.downvote_button.label = f"👎 {result['downvotes']}"
+            await interaction.response.edit_message(view=self)
+            return
         user_id = str(interaction.user.id)
         try:
             database.ensure_database_connection()

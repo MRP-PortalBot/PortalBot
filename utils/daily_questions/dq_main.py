@@ -17,7 +17,8 @@ async def setup(bot: commands.Bot):
     await __dq_tasks.setup(bot)
 
     # Register persistent views
-    bot.add_view(__dq_views.QuestionSuggestionManager())
-    bot.add_view(__dq_views.QuestionVoteView(bot))
+    if not getattr(bot, "core_database", None):
+        bot.add_view(__dq_views.QuestionSuggestionManager())
+    bot.add_view(__dq_views.QuestionVoteView(bot, include_suggest=not bool(getattr(bot, "core_database", None))))
 
     _log.info("✅ Daily Question system initialized (commands, tasks, views).")

@@ -3,6 +3,7 @@ from discord.ext import commands
 
 from utils.helpers.__logging_module import get_log
 from utils.database import __database as database
+from utils.database.core_configuration import BETA_GUILD, CoreConfiguration
 # Use the normalized creator/repair function we added earlier
 from utils.admin.bot_management.__bm_logic import _ensure_botdata_for_guild
 
@@ -17,6 +18,11 @@ class BotManagementListeners(commands.Cog):
     @commands.Cog.listener()
     async def on_guild_join(self, guild: discord.Guild):
         """Initialize newly joined guilds and send their first setup prompt."""
+        core = getattr(self.bot, "core_database", None)
+        if core:
+            if guild.id == BETA_GUILD:
+                await CoreConfiguration(core).register_guild(guild.id)
+            return
         _log.info(f"Joined guild {guild.name} ({guild.id}); ensuring BotData.")
         with database.db.connection_context():
             created = _ensure_botdata_for_guild(self.bot, guild)

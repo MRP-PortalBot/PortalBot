@@ -58,7 +58,11 @@ def module_enabled(guild_id, module):
 
 
 async def require_module(interaction, module):
-    if module_enabled(interaction.guild_id, module):
+    if getattr(interaction.client, "core_database", None):
+        enabled = await interaction.client.core_module_enabled(interaction.guild_id, module)
+    else:
+        enabled = module_enabled(interaction.guild_id, module)
+    if enabled:
         return True
     await interaction.response.send_message("This feature is disabled or unavailable here.", ephemeral=True)
     return False

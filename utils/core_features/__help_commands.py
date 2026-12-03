@@ -4,7 +4,8 @@ import discord
 from discord import app_commands
 from discord.utils import maybe_coroutine
 
-from utils.core_features.__branding import brand_embed
+from utils.core_features.__branding import apply_branding, brand_embed
+from utils.database.core_configuration import BETA_GUILD, CoreConfiguration
 from utils.core_features.__guild import (
     COMMAND_MODULES, discord_administrator, feature_staff, guild_administrator,
     legacy_realm_guild, module_enabled, platform_administrator,
@@ -17,6 +18,24 @@ async def command_available(interaction, command):
         return False
     module = COMMAND_MODULES.get(root.name)
     name = command.qualified_name
+    core = getattr(interaction.client, "core_database", None)
+    if core:
+        if interaction.guild_id != BETA_GUILD:
+            return False
+        repository = CoreConfiguration(core)
+        if root.name == "mrp":
+            if name != "mrp directory view":
+                return False
+            module = "realm_profiles"
+        if module and not await interaction.client.core_module_enabled(interaction.guild_id, module):
+            return False
+        staff_only = {"configure", "build"}
+        if root.name in staff_only and not discord_administrator(interaction.guild, interaction.user):
+            return False
+        for check in command.checks:
+            if not await maybe_coroutine(check, interaction):
+                return False
+        return True
     if root.name == "mrp":
         if not legacy_realm_guild(interaction.guild_id):
             return False
@@ -94,13 +113,17 @@ class HelpPanel(discord.ui.View):
         if not self.category.options:
             self.remove_item(self.category)
 
-    def embed(self):
+    async def embed(self, interaction):
         if self.selected:
             entries = self.categories[self.selected]
             description = "\n".join(f"**/{name}** · {entries[name]}" for name in sorted(entries))
         else:
             description = "No available commands match your search."
-        return brand_embed(discord.Embed(title="PortalBot Help", description=description), self.guild_id, "utility")
+        embed = discord.Embed(title="PortalBot Help", description=description)
+        core = getattr(interaction.client, "core_database", None)
+        if core:
+            return apply_branding(embed, await CoreConfiguration(core).branding(self.guild_id, "utility"))
+        return brand_embed(embed, self.guild_id, "utility")
 
     @discord.ui.select(placeholder="Browse command categories")
     async def category(self, interaction, select):
@@ -111,7 +134,7 @@ class HelpPanel(discord.ui.View):
         selected = select.values[0]
         self.selected = selected if selected in self.categories else next(iter(sorted(self.categories)), None)
         self.refresh()
-        await interaction.response.edit_message(embed=self.embed(), view=self)
+        await interaction.response.edit_message(embed=await self.embed(interaction), view=self)
 
 
 @app_commands.command(name="help", description="Browse or search the commands you can use.")
@@ -120,4 +143,4 @@ async def help_command(interaction: discord.Interaction, search: str | None = No
     await interaction.response.defer(ephemeral=True)
     term = (search or "").strip().casefold()
     panel = HelpPanel(interaction, await help_categories(interaction, term), term)
-    await interaction.edit_original_response(embed=panel.embed(), view=panel)
+    await interaction.edit_original_response(embed=await panel.embed(interaction), view=panel)

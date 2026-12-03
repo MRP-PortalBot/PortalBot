@@ -6,6 +6,8 @@ import datetime
 from typing import Optional
 
 import discord
+from utils.database.core_competitions import CoreCompetitions
+from utils.database.core_configuration import CoreConfiguration
 from discord import app_commands, ui
 from discord.ext import commands
 
@@ -212,6 +214,27 @@ class BuildCommands(commands.Cog):
     @group.command(name="manage", description="Manage build competition seasons and operations.")
     @app_commands.guild_only()
     async def manage(self, interaction: discord.Interaction):
+        core = getattr(self.bot, "core_database", None)
+        if core:
+            config = CoreConfiguration(core)
+            member = interaction.user
+            if not (member.guild_permissions.manage_guild or await config.delegated_role(
+                interaction.guild_id, "build", (r.id for r in member.roles if not r.managed and not r.is_default()),
+            )):
+                await interaction.response.send_message("Build competition staff access is required.", ephemeral=True)
+                return
+            local, network = await CoreCompetitions(core).summary(interaction.guild_id)
+            embed = discord.Embed(title="Build Competition",
+                                  description="Forum submissions and scheduled announcements are paused in Beta.")
+            if local:
+                embed.add_field(name="Local", value="\n".join(
+                    f"{row['theme']} · {row['status']} · {row['entries']} entries · {row['votes']} votes" for row in local
+                )[:1024], inline=False)
+            if network:
+                embed.add_field(name="Closed MRP network competitions",
+                                value="\n".join(row["theme"] for row in network)[:1024], inline=False)
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
         if not can_manage_build(interaction):
             await interaction.response.send_message("Build competition staff access is required.", ephemeral=True)
             return
@@ -250,6 +273,9 @@ class BuildCommands(commands.Cog):
         image4: Optional[discord.Attachment] = None,
         image5: Optional[discord.Attachment] = None,
     ):
+        if getattr(self.bot, "core_database", None):
+            await interaction.response.send_message("Build submissions require an approved Beta forum.", ephemeral=True)
+            return
         await interaction.response.defer(ephemeral=True, thinking=True)
         ok, msg = logic.user_can_submit(interaction.user.id, interaction.guild_id)
         if not ok:
@@ -387,6 +413,8 @@ class BuildCommands(commands.Cog):
     # Listen for reaction-role add/remove
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent):
+        if getattr(self.bot, "core_database", None):
+            return
         if str(payload.emoji) != NOTIFY_EMOJI or not module_enabled(payload.guild_id, "build"):
             return
         cfg = _get_cfg(payload.guild_id)
@@ -409,6 +437,8 @@ class BuildCommands(commands.Cog):
 
     @commands.Cog.listener()
     async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent):
+        if getattr(self.bot, "core_database", None):
+            return
         if str(payload.emoji) != NOTIFY_EMOJI or not module_enabled(payload.guild_id, "build"):
             return
         cfg = _get_cfg(payload.guild_id)

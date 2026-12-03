@@ -23,6 +23,9 @@ class BotManagementBootstrap(commands.Cog):
         if self._ran_ready_once:
             return
         self._ran_ready_once = True
+        if getattr(self.bot, "core_database", None):
+            _log.info("Core Beta bootstrap complete.")
+            return
 
         now = datetime.now()
         _log.info(f"Bot ready at {now}. Running bootstrap...")

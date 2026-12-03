@@ -17,6 +17,8 @@ from dotenv import load_dotenv
 from pygit2 import Repository, GIT_DESCRIBE_TAGS
 
 from utils.database import __database as database
+from utils.database.core_beta import CoreBetaDatabase, CORE_SCHEMA
+from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD, CoreConfiguration
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
 from utils.core_features.__constants import DEFAULT_PREFIX
 from utils.core_features.__guild import COMMAND_MODULES, platform_administrator, require_module, module_enabled
@@ -57,6 +59,17 @@ class PBCommandTree(app_commands.CommandTree):
 
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
         module = COMMAND_MODULES.get((interaction.data or {}).get("name"))
+        core = self.bot.core_database
+        if core:
+            if interaction.guild_id != BETA_GUILD or (
+                module and not await self.bot.core_module_enabled(interaction.guild_id, module)
+            ):
+                if interaction.type is discord.InteractionType.autocomplete:
+                    await interaction.response.autocomplete([])
+                else:
+                    await interaction.response.send_message("This feature is unavailable here.", ephemeral=True)
+                return False
+            module = None
         if module:
             if interaction.type is discord.InteractionType.autocomplete:
                 if not module_enabled(interaction.guild_id, module):
@@ -96,10 +109,11 @@ class PortalBot(commands.Bot):
         )
         self.help_command = None
         self._start_time = uptime
+        self.core_database = None
         _log.info("PortalBot instance created.")
 
     async def get_prefix(self, message: discord.Message):
-        if message.guild:
+        if message.guild and self.core_database is None:
             bot_data = get_bot_data_for_server(message.guild.id)
             if bot_data and bot_data.prefix:
                 return commands.when_mentioned_or(bot_data.prefix)(self, message)
@@ -110,7 +124,18 @@ class PortalBot(commands.Bot):
         _log.info("PortalBot is ready.")
 
     async def on_command_error(self, ctx: commands.Context, error: Exception):
+        if self.core_database and (
+            ctx.guild is None or (ctx.guild.id, ctx.channel.id) != (BETA_GUILD, BETA_CHANNEL)
+        ):
+            return
         await on_command_error_(self, ctx, error)
+
+    async def process_commands(self, message: discord.Message):
+        if self.core_database and (
+            message.guild is None or (message.guild.id, message.channel.id) != (BETA_GUILD, BETA_CHANNEL)
+        ):
+            return
+        await super().process_commands(message)
 
     async def on_command(self, ctx: commands.Context):
         # Keep your deprecation redirect for legacy prefix commands
@@ -126,12 +151,33 @@ class PortalBot(commands.Bot):
                 pass
 
     async def setup_hook(self) -> None:
-        database.configure_database(application_id=self.application_id)
+        if os.getenv("PORTALBOT_CORE_BETA") == "1" or os.getenv("dev_database_schema") == CORE_SCHEMA:
+            self.core_database = CoreBetaDatabase.from_environment(os.environ, self.application_id)
+            await self.core_database.start()
+            _log.info("Core Beta database validated.")
+        else:
+            database.configure_database(application_id=self.application_id)
         for extension in EXTENSIONS:
             await self.load_extension(extension)
+        _log.info("Application extensions loaded.")
+
+    async def core_module_enabled(self, guild_id, module):
+        if guild_id != BETA_GUILD:
+            return False
+        config = await CoreConfiguration(self.core_database).guild(guild_id)
+        return bool(config and config.module_enabled(module))
 
     async def is_owner(self, user: discord.User):
+        if self.core_database:
+            return await CoreConfiguration(self.core_database).permit_tier(user.id) >= 3
         return platform_administrator(user.id) or await super().is_owner(user)
+
+    async def close(self):
+        try:
+            await super().close()
+        finally:
+            if self.core_database:
+                await self.core_database.close()
 
     @property
     def version(self):

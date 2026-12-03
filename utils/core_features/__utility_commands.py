@@ -1,10 +1,10 @@
-from utils.core_features.__branding import brand_embed
+from utils.core_features.__branding import apply_branding, brand_embed
 from utils.core_features.__guild import platform_administrator
 import asyncio
 import re
 import time
 import psutil
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import discord
 from discord.ext import tasks
@@ -13,6 +13,8 @@ from discord import app_commands
 from utils.helpers.__checks import has_admin_level
 from utils.helpers.__logging_module import get_log
 from utils.database import __database as database
+from utils.database.core_reminders import CoreReminders
+from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD, CoreConfiguration
 
 from .__utility_logic import build_utility_embed, run_reminder_loop
 
@@ -31,6 +33,28 @@ class UtilityCommands(app_commands.Group):
 
     @tasks.loop(minutes=1)
     async def check_reminders(self):
+        core = getattr(self.bot, "core_database", None)
+        if core is not None:
+            reminders = CoreReminders(core)
+            try:
+                for reminder in await reminders.claim_due():
+                    delivered = False
+                    try:
+                        recipient = reminder["user_id"]
+                        if await reminders.recipient() == recipient:
+                            user = await self.bot.fetch_user(recipient)
+                            if not user.bot:
+                                await user.send(
+                                    f'⏰ Reminder for {reminder["message_link"]}',
+                                    allowed_mentions=discord.AllowedMentions.none(),
+                                )
+                                delivered = True
+                    except discord.HTTPException:
+                        _log.warning("A Core Beta reminder could not be delivered.")
+                    await reminders.finish(reminder["id"], delivered=delivered)
+            except Exception:
+                _log.warning("The Core Beta reminder cycle failed.")
+            return
         await run_reminder_loop(self.bot)
 
     @check_reminders.before_loop
@@ -68,7 +92,13 @@ class UtilityCommands(app_commands.Group):
                 icon_url=interaction.user.display_avatar.url,
             )
 
-            await interaction.response.send_message(embed=brand_embed(embed, interaction.guild_id, "utility"))
+            core = getattr(self.bot, "core_database", None)
+            if core is not None:
+                settings = await CoreConfiguration(core).branding(interaction.guild_id, "utility") if interaction.guild_id else {}
+                embed = apply_branding(embed, settings)
+            else:
+                embed = brand_embed(embed, interaction.guild_id, "utility")
+            await interaction.response.send_message(embed=embed)
         except Exception as e:
             _log.error(f"Error in /ping command: {e}")
             await interaction.response.send_message(
@@ -103,12 +133,19 @@ class UtilityCommands(app_commands.Group):
             if not match or not int(match[1]):
                 raise ValueError("Invalid duration.")
             duration = int(match[1]) * units[match[2]]
-            remind_at = datetime.now() + timedelta(seconds=duration)
-
+            core = getattr(self.bot, "core_database", None)
+            if core is not None:
+                await CoreReminders(core).schedule(
+                    interaction.guild_id, interaction.user.id, interaction.id,
+                    message_link, datetime.now(timezone.utc) + timedelta(seconds=duration),
+                )
+                await interaction.response.send_message(
+                    "⏰ Reminder saved. I’ll send you a direct message when it’s due.", ephemeral=True,
+                )
+                return
             database.Reminder.create(
-                user_id=str(interaction.user.id),
-                message_link=message_link,
-                remind_at=remind_at,
+                user_id=str(interaction.user.id), message_link=message_link,
+                remind_at=datetime.now() + timedelta(seconds=duration),
             )
 
             await interaction.response.send_message(
@@ -116,6 +153,8 @@ class UtilityCommands(app_commands.Group):
                 ephemeral=True,
             )
 
+        except PermissionError:
+            await interaction.response.send_message("Reminders are restricted to the verified Beta owner.", ephemeral=True)
         except (ValueError, OverflowError):
             await interaction.response.send_message(
                 "⚠️ Invalid time format! Use `10m`, `2h`, `1d`, etc.", ephemeral=True
@@ -131,6 +170,9 @@ class UtilityCommands(app_commands.Group):
     @app_commands.guild_only()
     @has_admin_level(3)
     async def post(self, interaction: discord.Interaction):
+        if getattr(self.bot, "core_database", None) and interaction.guild_id != BETA_GUILD:
+            await interaction.response.send_message("Posting is unavailable in this server.", ephemeral=True)
+            return
         panel = PostEditor(interaction)
         await interaction.response.send_message("Choose a destination and compose your message.", view=panel, ephemeral=True)
 
@@ -141,6 +183,9 @@ class PostEditor(discord.ui.View):
         self.actor_id = interaction.user.id
         self.guild_id = interaction.guild_id
         self.channel_id = interaction.channel_id
+        self.core = getattr(interaction.client, "core_database", None)
+        if self.core:
+            self.channel_id = BETA_CHANNEL
         self.title = ""
         self.body = ""
         self.fields = ""
@@ -152,12 +197,18 @@ class PostEditor(discord.ui.View):
 
     async def interaction_check(self, interaction):
         if (interaction.guild_id == self.guild_id and interaction.user.id == self.actor_id
-                and platform_administrator(self.actor_id) and not self.publishing and not self.published):
-            return True
+                and not self.publishing and not self.published):
+            if self.core:
+                if self.guild_id == BETA_GUILD and await CoreConfiguration(self.core).permit_tier(self.actor_id) >= 3:
+                    return True
+            elif platform_administrator(self.actor_id):
+                return True
         await interaction.response.send_message("This posting action is unavailable.", ephemeral=True)
         return False
 
     def destination(self, interaction):
+        if self.core and (interaction.guild_id, self.channel_id) != (BETA_GUILD, BETA_CHANNEL):
+            return None
         channel = interaction.guild.get_channel_or_thread(self.channel_id)
         if not isinstance(channel, (discord.TextChannel, discord.Thread)) or interaction.guild.me is None:
             return None
@@ -185,6 +236,9 @@ class PostEditor(discord.ui.View):
     @discord.ui.select(cls=discord.ui.ChannelSelect, channel_types=[discord.ChannelType.text, discord.ChannelType.news],
                        placeholder="Posting destination")
     async def channel(self, interaction, select):
+        if self.core and select.values[0].id != BETA_CHANNEL:
+            await interaction.response.send_message("Choose the authorized Beta channel.", ephemeral=True)
+            return
         self.channel_id = select.values[0].id
         self.revision += 1
         await interaction.response.edit_message(content=f"Destination <#{self.channel_id}>", view=self)

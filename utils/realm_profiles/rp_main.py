@@ -10,6 +10,9 @@ _log = get_log(__name__)
 
 
 async def setup(bot: commands.Bot):
+    if getattr(bot, "core_database", None):
+        _log.info("Realm publication and check-in workers are paused without approved Beta destinations.")
+        return
     # Register persistent views (selects/modals)
     __rp_views.setup(bot)
 

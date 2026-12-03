@@ -6,7 +6,8 @@ from utils.helpers.__checks import has_admin_level
 from utils.core_features.__guild import MODULES, guild_administrator, guild_config, module_enabled, platform_administrator
 from utils.helpers.__logging_module import get_log
 from utils.database.__guild_models import GuildRoleGrant
-from .__bm_views import GuildConfigPanel, WIZARD
+from .__bm_views import CoreGuildConfigPanel, GuildConfigPanel, WIZARD
+from utils.database.core_configuration import BETA_GUILD, CoreConfiguration
 from utils.admin.bot_management.__bm_logic import (
     fetch_admins_by_level,
 )
@@ -21,6 +22,14 @@ class PlatformCommands(app_commands.Group):
     @app_commands.command(name="permits", description="Inspect and manage platform permits.")
     @has_admin_level(1)
     async def permits(self, interaction: discord.Interaction):
+        core = getattr(interaction.client, "core_database", None)
+        if core:
+            permits = await CoreConfiguration(core).permits()
+            entries = "\n".join(f"P{row['tier']} · <@{row['discord_id']}>" for row in permits)
+            embed = discord.Embed(title="Bot Administrators", description=entries[:4096] or "No active permits.")
+            await interaction.response.send_message(embed=embed, ephemeral=True,
+                                                    allowed_mentions=discord.AllowedMentions.none())
+            return
         levels = [1, 2, 3, 4]
         names = ["Moderators", "Administrators", "Bot Manager", "Owners"]
         embeds = []
@@ -109,6 +118,14 @@ class PlatformCommands(app_commands.Group):
     @app_commands.command(name="servers", description="Inspect the servers PortalBot serves.")
     @has_admin_level(4)
     async def servers(self, interaction: discord.Interaction):
+        core = getattr(interaction.client, "core_database", None)
+        if core:
+            config = await CoreConfiguration(core).guild(interaction.guild_id)
+            embed = discord.Embed(title=interaction.guild.name)
+            enabled = [MODULES[module] for module in sorted(config.enabled_modules) if module in MODULES] if config else []
+            embed.add_field(name="Enabled modules", value=", ".join(enabled) or "None")
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
         guilds = sorted(interaction.client.guilds, key=lambda guild: guild.name.casefold())
         if not guilds:
             await interaction.response.send_message("No servers are available.", ephemeral=True)
@@ -231,6 +248,22 @@ class ConfigCommands(app_commands.Group):
         await self.open_panel(interaction, wizard=True)
 
     async def open_panel(self, interaction, *, wizard=False):
+        core = getattr(interaction.client, "core_database", None)
+        if core:
+            if interaction.guild_id != BETA_GUILD or not interaction.user.guild_permissions.administrator:
+                await interaction.response.send_message("Discord Administrator permission is required in the Beta guild.", ephemeral=True)
+                return
+            await interaction.response.defer(ephemeral=True)
+            repository = CoreConfiguration(core)
+            config = await repository.guild(interaction.guild_id)
+            if config is None:
+                await repository.register_guild(interaction.guild_id)
+                config = await repository.guild(interaction.guild_id)
+            section = WIZARD[config.setup_step] if wizard and config.setup_step < len(WIZARD) else "Overview"
+            panel = CoreGuildConfigPanel(interaction, repository, config, await repository.preferences(interaction.guild_id),
+                                        section if section in CoreGuildConfigPanel.sections else "Overview", wizard)
+            await interaction.followup.send(embed=panel.embed(), view=panel, ephemeral=True)
+            return
         if not guild_administrator(interaction.guild, interaction.user):
             await interaction.response.send_message("Guild administrator permission is required.", ephemeral=True)
             return

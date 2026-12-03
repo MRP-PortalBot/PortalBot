@@ -1,6 +1,7 @@
 from utils.core_features.__guild import module_enabled
 import discord
-from utils.core_features.__branding import brand_embed
+from utils.core_features.__branding import apply_branding, brand_embed
+from utils.database.core_configuration import CoreConfiguration
 from discord.ext import commands
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
 from utils.helpers.__logging_module import get_log
@@ -15,7 +16,18 @@ class MemberJoinListener(commands.Cog):
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member):
         guild = member.guild
-        if module_enabled(guild.id, "welcome"):
+        core = getattr(self.bot, "core_database", None)
+        if core:
+            if not member.bot and await self.bot.core_module_enabled(guild.id, "welcome"):
+                repo = CoreConfiguration(core)
+                channel_id = await repo.outbound_channel(guild.id, "welcome")
+                channel = guild.get_channel(channel_id) if channel_id else None
+                if isinstance(channel, discord.TextChannel):
+                    embed = discord.Embed(title=f"Welcome to {guild.name}!",
+                                          description=f"Welcome, {member.mention}!", color=0xB10D9F)
+                    embed = apply_branding(embed, await repo.branding(guild.id, "welcome"))
+                    await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        elif module_enabled(guild.id, "welcome"):
             await self.send_welcome_message(member)
 
     async def send_welcome_message(self, member: discord.Member):

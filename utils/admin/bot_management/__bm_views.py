@@ -6,6 +6,7 @@ import discord
 from utils.core_features.__branding import BRAND_FIELDS, brand_embed, resolve_branding
 from utils.core_features.__guild import DELEGABLE_MODULES, MODULES, guild_administrator, guild_config, legacy_realm_guild, module_available, module_selected
 from utils.database.__guild_models import GuildBranding, GuildRoleGrant
+from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD, LEVEL_FIELDS, PREFERENCES, ROUTES, CoreConfiguration
 from utils.helpers.__logging_module import get_log
 from utils.profile.__community_card import (
     ARTWORK, CARD_OPTIONS, FIELDS, card_settings, generate_community_card, normalize_setting,
@@ -65,6 +66,127 @@ class SettingModal(discord.ui.Modal):
             await interaction.response.send_message(str(exc), ephemeral=True)
             return
         await self.panel.save(interaction, value)
+
+
+class CoreGuildConfigPanel(discord.ui.View):
+    sections = ("Overview", "General", "Branding", "Modules", "Channels")
+
+    def __init__(self, interaction, repository, config, preferences, section, wizard, *, field=None, feature=""):
+        super().__init__(timeout=300)
+        self.actor_id = interaction.user.id
+        self.repo = repository
+        self.config = config
+        self.prefs = preferences
+        self.section = section
+        self.wizard = wizard
+        self.field = field
+        self.feature = feature
+        self.add_item(PanelSelect(self, [(s, s) for s in self.sections], "Configuration section", self.navigate))
+        options = {
+            "General": {key: GENERAL[key] for key in PREFERENCES | LEVEL_FIELDS},
+            "Branding": BRAND_FIELDS,
+            "Modules": MODULES,
+            "Channels": {key: CHANNELS[key] for key in ROUTES},
+        }.get(section, {})
+        if options:
+            self.add_item(PanelSelect(self, options.items(), "Select a setting", self.select_field, row=1))
+        if section == "Branding":
+            self.add_item(PanelSelect(self, {"guild": "Guild defaults", "utility": "Utility", **MODULES}.items(),
+                                      "Branding scope", self.select_feature, row=2, selected=feature or "guild"))
+        if section == "Modules" and field:
+            self.add_item(PanelButton("Disable" if field in config.enabled_modules else "Enable", self.toggle, row=3))
+        if section == "Channels" and field:
+            self.add_item(PanelButton("Use authorized test channel", self.assign, row=3))
+            self.add_item(PanelButton("Clear assignment", self.clear, row=3))
+        if config.setup_step < 6:
+            self.add_item(PanelButton("Finish setup" if config.setup_step == 5 else "Continue setup",
+                                      self.advance, style=discord.ButtonStyle.primary))
+
+    def embed(self):
+        title = f"Guild configuration · {self.section}"
+        description = self.prefs.get("display_name") or "PortalBot Beta"
+        if self.wizard and self.config.setup_step < 6:
+            description = f"Setup step {self.config.setup_step + 1}/6 · {STAGES[self.config.setup_step]}"
+        embed = discord.Embed(title=title, description=description, color=discord.Color.blurple())
+        if self.section in {"Overview", "Modules"}:
+            selected = [label for key, label in MODULES.items() if key in self.config.enabled_modules]
+            embed.add_field(name="Enabled modules", value=", ".join(selected) or "None", inline=False)
+        if self.section == "Channels":
+            embed.add_field(name="Beta channel", value=f"<#{BETA_CHANNEL}>", inline=False)
+        if self.field:
+            embed.add_field(name="Selected setting", value=self.field.replace("_", " "), inline=False)
+        return embed
+
+    async def interaction_check(self, interaction):
+        if (interaction.guild_id == BETA_GUILD and interaction.user.id == self.actor_id
+                and interaction.user.guild_permissions.administrator):
+            return True
+        await interaction.response.send_message("Discord Administrator permission is required.", ephemeral=True)
+        return False
+
+    async def redraw(self, interaction, section, *, field=None, feature=None, status=None):
+        config = await self.repo.guild(BETA_GUILD)
+        if not config:
+            await interaction.response.send_message("Guild configuration is unavailable.", ephemeral=True)
+            return
+        panel = CoreGuildConfigPanel(interaction, self.repo, config, await self.repo.preferences(BETA_GUILD),
+                                   section, self.wizard, field=field, feature=self.feature if feature is None else feature)
+        await interaction.response.edit_message(content=status, embed=panel.embed(), view=panel)
+
+    async def navigate(self, interaction, section):
+        await self.redraw(interaction, section)
+
+    async def select_feature(self, interaction, feature):
+        await self.redraw(interaction, self.section, feature="" if feature == "guild" else feature)
+
+    async def select_field(self, interaction, field):
+        if self.section in {"Modules", "Channels"}:
+            await self.redraw(interaction, self.section, field=field)
+            return
+        panel = CoreGuildConfigPanel(interaction, self.repo, self.config, self.prefs, self.section, self.wizard,
+                                    field=field, feature=self.feature)
+        if self.section == "Branding":
+            current = (await self.repo.branding(BETA_GUILD, self.feature)).get(field)
+            if field == "color" and current is not None:
+                current = f"#{current:06X}"
+            label = BRAND_FIELDS[field]
+        else:
+            current = self.prefs.get((PREFERENCES | LEVEL_FIELDS)[field])
+            if field == "enable_weekly_audit":
+                current = "true" if current else "false"
+            label = GENERAL[field]
+        await interaction.response.send_modal(SettingModal(panel, label, current))
+
+    async def save(self, interaction, value, *, category=None, field=None):
+        field = field or self.field
+        category = category or self.section.lower()
+        try:
+            changed = await self.repo.set_setting(
+                BETA_GUILD, self.actor_id, category, field, value, feature=self.feature,
+            )
+        except (PermissionError, ValueError) as error:
+            await interaction.response.send_message(str(error), ephemeral=True)
+            return
+        section = self.section
+        if category == "setup" and self.wizard and value < 6:
+            section = WIZARD[value] if WIZARD[value] in self.sections else "Overview"
+        await self.redraw(interaction, section, field=None if category == "setup" else field,
+                          status="Saved." if changed else "No change.")
+
+    async def toggle(self, interaction):
+        await self.save(interaction, self.field not in self.config.enabled_modules)
+
+    async def assign(self, interaction):
+        if not valid_channel(interaction.guild, self.field, BETA_CHANNEL):
+            await interaction.response.send_message("The bot lacks access to the approved channel.", ephemeral=True)
+            return
+        await self.save(interaction, BETA_CHANNEL)
+
+    async def clear(self, interaction):
+        await self.save(interaction, None)
+
+    async def advance(self, interaction):
+        await self.save(interaction, self.config.setup_step + 1, category="setup", field="setup_step")
 
 
 class ChannelPicker(discord.ui.ChannelSelect):

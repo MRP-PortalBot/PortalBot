@@ -1,13 +1,38 @@
 import discord
 from discord import app_commands
 from utils.database import __database as database
-from utils.core_features.__guild import feature_staff, module_enabled, platform_administrator
-from utils.core_features.__branding import brand_embed
+from utils.core_features.__guild import feature_staff, guild_member, module_enabled, platform_administrator
+from utils.core_features.__branding import apply_branding, brand_embed
+from utils.database.core_configuration import CoreConfiguration
+from utils.database.core_rules import CoreRules
 from utils.helpers.__logging_module import get_log
 
 from .__rules_logic import update_rule_embed
 
 _log = get_log(__name__)
+
+def core_database(interaction):
+    return getattr(interaction.client, "core_database", None)
+
+
+async def available(interaction):
+    if interaction.guild_id is None:
+        return False
+    core = core_database(interaction)
+    if core:
+        config = await CoreConfiguration(core).guild(interaction.guild_id)
+        return bool(config and config.module_enabled("rules"))
+    return module_enabled(interaction.guild_id, "rules")
+
+
+async def rules_for(interaction):
+    if not await available(interaction):
+        return []
+    core = core_database(interaction)
+    if core:
+        return await CoreRules(core).list(interaction.guild_id)
+    return list(database.Rule.select().where(database.Rule.guild_id == str(interaction.guild_id))
+                .order_by(database.Rule.category, database.Rule.number))
 
 
 class RulesCommands(app_commands.Group):
@@ -24,15 +49,8 @@ class RulesCommands(app_commands.Group):
         self, interaction: discord.Interaction, category: str, number: int
     ):
         try:
-            rule = (
-                database.Rule.select()
-                .where(
-                    (database.Rule.guild_id == str(interaction.guild_id))
-                    & (database.Rule.category == category)
-                    & (database.Rule.number == number)
-                )
-                .first()
-            )
+            rule = next((rule for rule in await rules_for(interaction)
+                         if rule.category.casefold() == category.casefold() and rule.number == number), None)
             if not rule:
                 await interaction.response.send_message(
                     "Rule not found.", ephemeral=True
@@ -57,16 +75,11 @@ class RulesCommands(app_commands.Group):
         self, interaction: discord.Interaction, current: str
     ):
         try:
-            query = (
-                database.Rule.select(database.Rule.category)
-                .where(database.Rule.guild_id == str(interaction.guild_id))
-                .distinct()
-            )
-            choices = [
+            choices = list(dict.fromkeys(
                 r.category
-                for r in query
+                for r in await rules_for(interaction)
                 if r.category.lower().startswith(current.lower())
-            ]
+            ))
             return [app_commands.Choice(name=cat, value=cat) for cat in choices[:25]]
 
         except Exception as e:
@@ -79,18 +92,10 @@ class RulesCommands(app_commands.Group):
     ):
         try:
             category = interaction.namespace.category
-            query = (
-                database.Rule.select(database.Rule.number)
-                .where(
-                    (database.Rule.guild_id == str(interaction.guild_id))
-                    & (database.Rule.category == category)
-                )
-                .order_by(database.Rule.number)
-            )
             return [
                 app_commands.Choice(name=f"Rule #{r.number}", value=r.number)
-                for r in query
-                if str(r.number).startswith(str(current)) or current == 0
+                for r in await rules_for(interaction)
+                if r.category == category and (str(r.number).startswith(str(current)) or current == 0)
             ][:25]
 
         except Exception as e:
@@ -100,21 +105,31 @@ class RulesCommands(app_commands.Group):
     @app_commands.command(name="view", description="Browse this server's rules.")
     @app_commands.guild_only()
     async def view(self, interaction: discord.Interaction):
-        panel = RulesPanel(interaction, self, staff=False)
+        panel = await RulesPanel.open(interaction, self, staff=False)
         await interaction.response.send_message(embed=panel.embed(), view=panel, ephemeral=True)
 
     @app_commands.command(name="manage", description="Add, edit, remove, and preview server rules.")
     @app_commands.guild_only()
     async def manage(self, interaction: discord.Interaction):
-        if not can_manage_rules(interaction):
+        if not await can_manage_rules(interaction):
             await interaction.response.send_message("Rules staff access is required.", ephemeral=True)
             return
-        panel = RulesPanel(interaction, self, staff=True)
+        panel = await RulesPanel.open(interaction, self, staff=True)
         await interaction.response.send_message(embed=panel.embed(), view=panel, ephemeral=True)
 
     async def add_rule(
         self, interaction: discord.Interaction, category: str, text: str
     ):
+        core = core_database(interaction)
+        if core:
+            try:
+                rule = await CoreRules(core).append(interaction.guild_id, category, text)
+            except ValueError:
+                await interaction.response.send_message("Enter a category and rule text.", ephemeral=True)
+                return
+            await interaction.response.send_message(f"Rule added in **{category}** as #{rule.number}.", ephemeral=True)
+            await update_rule_embed(interaction.guild, core=core)
+            return
         guild_id = str(interaction.guild_id)
         count = (
             database.Rule.select()
@@ -202,12 +217,31 @@ class RulesCommands(app_commands.Group):
         )
         await update_rule_embed(interaction.guild)
 
-def can_manage_rules(interaction):
+async def can_manage_rules(interaction):
+    core = core_database(interaction)
+    if core:
+        if not guild_member(interaction.guild, interaction.user) or not await available(interaction):
+            return False
+        config = CoreConfiguration(core)
+        member = interaction.user
+        return (
+            member.guild_permissions.administrator
+            or await config.permit_tier(member.id) >= 2
+            or await config.delegated_role(interaction.guild_id, "rules", (
+                role.id for role in member.roles if not role.is_default() and not role.managed
+            ))
+        )
     return feature_staff(interaction.guild, interaction.user, "rules") or platform_administrator(interaction.user.id, tier=2)
 
 
 class RulesPanel(discord.ui.View):
-    def __init__(self, interaction, commands, *, staff):
+    @classmethod
+    async def open(cls, interaction, commands, *, staff):
+        core = core_database(interaction)
+        branding = await CoreConfiguration(core).branding(interaction.guild_id, "rules") if core else None
+        return cls(interaction, commands, await rules_for(interaction), branding, staff=staff)
+
+    def __init__(self, interaction, commands, rules, branding, *, staff):
         super().__init__(timeout=300)
         self.actor_id = interaction.user.id
         self.guild_id = interaction.guild_id
@@ -215,8 +249,8 @@ class RulesPanel(discord.ui.View):
         self.staff = staff
         self.page = 0
         self.current = None
-        self.rules = list(database.Rule.select().where(database.Rule.guild_id == str(self.guild_id))
-                          .order_by(database.Rule.category, database.Rule.number))
+        self.rules = rules
+        self.branding = branding
         if not staff:
             for item in (self.add, self.edit, self.remove, self.preview):
                 self.remove_item(item)
@@ -245,11 +279,13 @@ class RulesPanel(discord.ui.View):
             title=f"{rule.category} · Rule {rule.number}"[:256] if rule else "Server Rules",
             description=rule.text[:4096] if rule else "No rules are configured.",
         )
+        if self.branding is not None:
+            return apply_branding(embed, self.branding)
         return brand_embed(embed, self.guild_id, "rules")
 
     async def interaction_check(self, interaction):
         if (interaction.user.id == self.actor_id and interaction.guild_id == self.guild_id
-                and module_enabled(self.guild_id, "rules") and (not self.staff or can_manage_rules(interaction))):
+                and await available(interaction) and (not self.staff or await can_manage_rules(interaction))):
             return True
         await interaction.response.send_message("This rules panel is unavailable to you.", ephemeral=True)
         return False
@@ -298,6 +334,21 @@ def current_rule(panel, rule):
     return database.Rule.get_or_none(database.Rule.id == rule.id, database.Rule.guild_id == str(panel.guild_id))
 
 
+async def change_core_rule(interaction, rule, *, body=None, remove=False):
+    core = core_database(interaction)
+    try:
+        changed = await CoreRules(core).change(interaction.guild_id, rule, body=body, remove=remove)
+    except ValueError:
+        await interaction.response.send_message("Enter rule text.", ephemeral=True)
+        return
+    if not changed:
+        await interaction.response.send_message("This rule changed. Reopen the rules panel.", ephemeral=True)
+        return
+    action = "removed" if remove else "updated"
+    await interaction.response.send_message(f"Rule #{rule.number} {action}.", ephemeral=True)
+    await update_rule_embed(interaction.guild, core=core)
+
+
 class RuleEdit(discord.ui.Modal):
     def __init__(self, panel, rule=None):
         super().__init__(title="Edit Rule" if rule else "Add Rule")
@@ -315,6 +366,9 @@ class RuleEdit(discord.ui.Modal):
             return
         if self.rule is None:
             await self.panel.commands.add_rule(interaction, self.category.value.strip(), self.text.value)
+            return
+        if core_database(interaction):
+            await change_core_rule(interaction, self.rule, body=self.text.value)
             return
         rule = current_rule(self.panel, self.rule)
         if rule is None or rule.text != self.rule.text:
@@ -339,6 +393,9 @@ class ConfirmRuleRemoval(discord.ui.View):
             return
         self.used = True
         self.stop()
+        if core_database(interaction):
+            await change_core_rule(interaction, self.rule, remove=True)
+            return
         rule = current_rule(self.panel, self.rule)
         if rule is None or rule.text != self.rule.text:
             await interaction.response.send_message("This rule changed. Reopen the rules panel.", ephemeral=True)

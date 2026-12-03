@@ -31,7 +31,10 @@ def resolve_branding(guild_id, feature="", defaults=None):
 
 
 def brand_embed(embed, guild_id, feature="", *, keep_footer=False):
-    settings = resolve_branding(guild_id, feature)
+    return apply_branding(embed, resolve_branding(guild_id, feature), keep_footer=keep_footer)
+
+
+def apply_branding(embed, settings, *, keep_footer=False):
     original = embed.copy() if settings else embed
     if "color" in settings:
         embed.color = settings["color"]

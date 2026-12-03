@@ -1,8 +1,15 @@
+import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import discord
 from discord import app_commands
+from discord.ext import commands
 
 from utils.database import __database as database
 from utils.database.__database import RealmProfile
+from utils.database.core_configuration import CoreConfiguration
+from utils.database.core_mrp import CoreMRP
 from utils.core_features.__guild import (
     discord_administrator, legacy_realm_guild, module_enabled, platform_administrator,
 )
@@ -56,6 +63,13 @@ def _format_op_role(realm_profile: RealmProfile) -> str:
 
 
 async def directory_autocomplete(interaction: discord.Interaction, current: str):
+    core = getattr(interaction.client, "core_database", None)
+    if core:
+        config = await CoreConfiguration(core).guild(interaction.guild_id) if interaction.guild_id else None
+        if not config or not config.module_enabled("realm_profiles"):
+            return []
+        return [app_commands.Choice(name=row["name"][:100], value=str(row["id"]))
+                for row in await CoreMRP(core).listings(interaction.guild_id, current)]
     if not legacy_realm_guild(interaction.guild_id) or not module_enabled(interaction.guild_id, "realm_profiles"):
         return []
     return (await realm_name_autocomplete(interaction, current))[:25]
@@ -70,6 +84,10 @@ class RealmProfileCommands(app_commands.Group, name="directory", description="Re
     @app_commands.autocomplete(realm=directory_autocomplete)
     async def view(self, interaction: discord.Interaction, realm: str = None):
         """View the Realm card, with an embed fallback."""
+        core = getattr(self.bot, "core_database", None)
+        if core:
+            await self.view_core(interaction, realm, core)
+            return
         if not legacy_realm_guild(interaction.guild_id) or not module_enabled(interaction.guild_id, "realm_profiles"):
             await deny(interaction)
             return
@@ -119,8 +137,36 @@ class RealmProfileCommands(app_commands.Group, name="directory", description="Re
                 ephemeral=True,
             )
 
+    async def view_core(self, interaction, realm, core):
+        config = await CoreConfiguration(core).guild(interaction.guild_id) if interaction.guild_id else None
+        if not config or not config.module_enabled("realm_profiles"):
+            await deny(interaction)
+            return
+        repository = CoreMRP(core)
+        if realm and realm.isascii() and realm.isdecimal() and 0 < int(realm) < 2**64:
+            listing = await repository.listing(interaction.guild_id, int(realm))
+        elif realm:
+            candidates = await repository.listings(interaction.guild_id, realm)
+            matches = [row for row in candidates if row["name"].casefold() == realm.casefold()]
+            listing = matches[0] if len(matches) == 1 else None
+        else:
+            listing = None
+        if not listing or listing.get("archived"):
+            await interaction.response.send_message("Choose an active Realm listing.", ephemeral=True)
+            return
+        details = json.loads(listing["details"])
+        embed = discord.Embed(
+            title=f"{listing['emoji'] or ''} {listing['name']}".strip()[:256],
+            description=(details.get("long_desc") or details.get("short_desc") or "")[:4096],
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+
     @app_commands.command(name="apply", description="Apply to list your Realm in the directory.")
     async def apply(self, interaction: discord.Interaction):
+        if getattr(self.bot, "core_database", None):
+            await interaction.response.send_message("Application submission is paused until a Beta review destination is configured.", ephemeral=True)
+            return
         if legacy_realm_guild(interaction.guild_id) and module_enabled(interaction.guild_id, "realm_management"):
             await AdminRealmManagement.apply_for_realm.callback(AdminRealmManagement(self.bot), interaction)
         else:
@@ -128,6 +174,26 @@ class RealmProfileCommands(app_commands.Group, name="directory", description="Re
 
     @app_commands.command(name="manage", description="Review and manage Realm directory listings.")
     async def manage(self, interaction: discord.Interaction):
+        core = getattr(self.bot, "core_database", None)
+        if core:
+            config = await CoreConfiguration(core).guild(interaction.guild_id)
+            if not config or not config.module_enabled("realm_management") or not (
+                discord_administrator(interaction.guild, interaction.user)
+                or await CoreConfiguration(core).permit_tier(interaction.user.id) >= 3
+            ):
+                await deny(interaction)
+                return
+            applications = await CoreMRP(core).applications(interaction.guild_id)
+            counts = {}
+            for row in applications:
+                counts[row["status"]] = counts.get(row["status"], 0) + 1
+            summary = "\n".join(f"{discord.utils.escape_markdown(str(status))} · {count}" for status, count in sorted(counts.items()))
+            recent = "\n".join(f"#{row['id']} · {discord.utils.escape_markdown(row['name'])}" for row in applications[:10])
+            embed = discord.Embed(title="Realm applications", description=summary or "No applications.")
+            if recent:
+                embed.add_field(name="Recent applications", value=recent[:1024], inline=False)
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
         if not (legacy_realm_guild(interaction.guild_id) and
                 (directory_admin(interaction) or discord_administrator(interaction.guild, interaction.user))):
             await deny(interaction)
@@ -139,6 +205,23 @@ class RealmProfileCommands(app_commands.Group, name="directory", description="Re
 
     @app_commands.command(name="checkins", description="Manage monthly Realm check-ins.")
     async def checkins(self, interaction: discord.Interaction):
+        core = getattr(self.bot, "core_database", None)
+        if core:
+            config = await CoreConfiguration(core).guild(interaction.guild_id)
+            if not config or not config.module_enabled("realm_profiles") or not discord_administrator(interaction.guild, interaction.user):
+                await deny(interaction)
+                return
+            month = datetime.now(ZoneInfo(config.timezone)).date().replace(day=1)
+            checkins = await CoreMRP(core).checkins(interaction.guild_id, month)
+            description = "\n".join(
+                f"{discord.utils.escape_markdown(row['name'])} · {'Checked in' if row['checked_in_at'] else 'Pending'}"
+                for row in checkins
+            )
+            await interaction.response.send_message(
+                embed=discord.Embed(title=f"Realm check-ins · {month:%B %Y}", description=description[:4096] or "No active listings."),
+                ephemeral=True,
+            )
+            return
         if not checkin_admin(interaction):
             await deny(interaction)
             return

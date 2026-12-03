@@ -10,6 +10,9 @@ _log = get_log(__name__)
 
 
 async def setup(bot: commands.Bot):
+    if getattr(bot, "core_database", None):
+        await __bc_commands.setup(bot)
+        return
     # Register commands and tasks just like your profile system
     bot.add_dynamic_items(VoteButton)
     await __bc_commands.setup(bot)

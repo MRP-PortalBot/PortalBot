@@ -2,6 +2,7 @@
 
 import math
 import discord
+from utils.database.core_configuration import CoreConfiguration
 from datetime import datetime
 from discord import app_commands
 from discord.ext import commands
@@ -35,6 +36,21 @@ class DailyQuestionCommands(commands.GroupCog, name="questions"):
     @app_commands.command(name="manage", description="Manage daily questions.")
     @app_commands.guild_only()
     async def manage(self, interaction: discord.Interaction):
+        core = getattr(self.bot, "core_database", None)
+        if core:
+            repo = CoreConfiguration(core)
+            actor = interaction.user
+            if not (actor.guild_permissions.administrator or await repo.permit_tier(actor.id) >= 2
+                    or await repo.delegated_role(interaction.guild_id, "daily_questions",
+                        (role.id for role in actor.roles if not role.managed and not role.is_default()))):
+                await interaction.response.send_message("Daily question staff access is required.", ephemeral=True)
+                return
+            route = await repo.outbound_channel(interaction.guild_id, "daily_questions.post")
+            await interaction.response.send_message(
+                f"Scheduled questions use <#{route}>." if route else "Assign the approved test channel in /configure server to post daily questions.",
+                ephemeral=True,
+            )
+            return
         if not (feature_staff(interaction.guild, interaction.user, "daily_questions")
                 or platform_administrator(interaction.user.id, tier=2)):
             await interaction.response.send_message("Daily question staff access is required.", ephemeral=True)

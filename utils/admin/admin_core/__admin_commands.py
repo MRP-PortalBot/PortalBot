@@ -7,6 +7,7 @@ from typing import Union, Literal
 from utils.helpers.__checks import has_admin_level
 from utils.core_features.__constants import EmbedColors
 from utils.helpers.__logging_module import get_log
+from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD
 
 _log = get_log(__name__)
 
@@ -23,6 +24,13 @@ class AdminCommands(commands.Cog):
         action: Union[Literal["global", "all"], discord.Guild],
     ):
         try:
+            if getattr(self.bot, "core_database", None):
+                if (ctx.guild is None or (ctx.guild.id, ctx.channel.id) != (BETA_GUILD, BETA_CHANNEL)
+                        or not isinstance(action, discord.Guild) or action.id != BETA_GUILD):
+                    return
+                await self.bot.tree.sync(guild=discord.Object(BETA_GUILD))
+                await ctx.send("Beta guild commands synchronized.", allowed_mentions=discord.AllowedMentions.none())
+                return
             if isinstance(action, discord.Guild):
                 embed = discord.Embed(
                     color=discord.Color.gold(),

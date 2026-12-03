@@ -35,7 +35,7 @@ SHADOW_OFFSET = 2
 # ───────────────────────── IMAGE PROFILE ─────────────────────────
 
 
-async def generate_profile_card(member, player, *, own):
+async def generate_profile_card(member, player, *, own, minecraft=None):
     """Render the original card with only the data visible to this viewer."""
     try:
         async with asyncio.timeout(3):
@@ -43,7 +43,7 @@ async def generate_profile_card(member, player, *, own):
     except (discord.HTTPException, TimeoutError, OSError):
         avatar = None
 
-    tag, verified = association(player)
+    tag, verified = minecraft if minecraft is not None else association(player)
     consoles = SimpleNamespace(
         XBOX=tag[:64],
         xbox_verified=verified,

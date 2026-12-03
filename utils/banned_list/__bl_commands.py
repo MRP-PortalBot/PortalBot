@@ -7,6 +7,8 @@ from typing import Literal, get_args
 from discord import app_commands, ui
 from discord.ext import commands
 from utils.database import __database as database
+from utils.database.core_configuration import BETA_GUILD, CoreConfiguration
+from utils.database.core_mrp import CoreMRP
 from utils.helpers.__logging_module import get_log
 from utils.admin.bot_management.__bm_logic import (
     get_bot_data_for_server,
@@ -17,6 +19,18 @@ from .__bl_logic import create_ban_embed, entry_to_user_data_dict
 from .__bl_views import return_banishblacklistform_modal
 
 _log = get_log(__name__)
+
+
+async def moderation_allowed(interaction):
+    core = getattr(interaction.client, "core_database", None)
+    if not core:
+        return module_enabled(interaction.guild_id, "moderation") and legacy_moderator(interaction)
+    if interaction.guild_id != BETA_GUILD or not await interaction.client.core_module_enabled(BETA_GUILD, "moderation"):
+        return False
+    actor = interaction.user
+    return actor.guild_permissions.administrator or await CoreConfiguration(core).delegated_role(
+        BETA_GUILD, "moderation", (role.id for role in actor.roles if not role.managed and not role.is_default()),
+    )
 
 
 class BannedListCommands(commands.GroupCog, name="banned-list"):
@@ -30,7 +44,7 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
         originating_realm="The realm the user is being banned from",
         ban_type="The type of ban that was applied",
     )
-    @app_commands.check(lambda i: module_enabled(i.guild_id, "moderation") and legacy_moderator(i))
+    @app_commands.check(moderation_allowed)
     async def banish_user(
         self,
         interaction: discord.Interaction,
@@ -39,6 +53,9 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
         originating_realm: str,
         ban_type: Literal["Temporary", "Permanent"],
     ):
+        if getattr(self.bot, "core_database", None):
+            await interaction.response.send_message("Reports require an approved Beta moderation destination.", ephemeral=True)
+            return
         found_user = await self.fetch_user(interaction, discord_id)
         if not found_user:
             return
@@ -51,8 +68,17 @@ class BannedListCommands(commands.GroupCog, name="banned-list"):
 
     @app_commands.command(name="search", description="Search the banned list.")
     @app_commands.describe(search_term="The term to search for in the banned list")
-    @app_commands.check(lambda i: module_enabled(i.guild_id, "moderation") and legacy_moderator(i))
+    @app_commands.check(moderation_allowed)
     async def search(self, interaction: discord.Interaction, *, search_term: str):
+        core = getattr(self.bot, "core_database", None)
+        if core:
+            results = await CoreMRP(core).moderation_search(interaction.guild_id, search_term)
+            lines = [" · ".join(str(part) for part in (f"#{row['id']}", row["subject_discord_name"],
+                     row["gamertag_raw"], row["banned_from"], row["ban_type"]) if part) for row in results]
+            text = discord.utils.escape_markdown("\n".join(lines)[:1850])[:1950]
+            await interaction.response.send_message(text or "No records found.", ephemeral=True,
+                                                    allowed_mentions=discord.AllowedMentions.none())
+            return
         database_fields = [
             database.MRP_Blacklist_Data.DiscUsername,
             database.MRP_Blacklist_Data.DiscID,

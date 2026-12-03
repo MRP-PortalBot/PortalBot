@@ -7,6 +7,8 @@ from discord import app_commands
 
 from utils.banned_list.__bl_commands import BannedListCommands
 from utils.core_features.__guild import discord_administrator, legacy_realm_guild, module_enabled
+from utils.database.core_configuration import BETA_GUILD
+from utils.database.core_mrp import CoreMRP
 from utils.helpers.__checks import has_admin_level
 from utils.realm_profiles.__rp_commands import RealmProfileCommands
 from utils.level_system.__ls_commands import LevelSystemCommands
@@ -14,7 +16,11 @@ from utils.level_system.__ls_commands import LevelSystemCommands
 
 class MRPGroup(app_commands.Group):
     async def interaction_check(self, interaction):
-        if legacy_realm_guild(interaction.guild_id):
+        core = getattr(interaction.client, "core_database", None)
+        if core:
+            if interaction.guild_id == BETA_GUILD and await CoreMRP(core).owns_binding(interaction.guild_id):
+                return True
+        elif legacy_realm_guild(interaction.guild_id):
             return True
         await interaction.response.send_message("This command is only available in the Minecraft Realm Portal.", ephemeral=True)
         return False
@@ -22,6 +28,9 @@ class MRPGroup(app_commands.Group):
     @app_commands.command(name="nickname", description="Append a realm channel's suffix to a nickname.")
     @has_admin_level(1)
     async def nickname(self, interaction: discord.Interaction, user: discord.Member, channel: discord.TextChannel):
+        if getattr(interaction.client, "core_database", None):
+            await interaction.response.send_message("Realm operator channel assignments are unavailable in Beta.", ephemeral=True)
+            return
         guild = interaction.guild
         bot_member = guild.me
         if (user.guild.id != guild.id or channel.guild.id != guild.id or bot_member is None
@@ -41,6 +50,9 @@ class MRPGroup(app_commands.Group):
 class MRPLevels(app_commands.Group, name="levels", description="Minecraft Realm Portal leveling"):
     @app_commands.command(name="import", description="Import Tatsu scores for this server.")
     async def import_tatsu(self, interaction: discord.Interaction):
+        if getattr(interaction.client, "core_database", None):
+            await interaction.response.send_message("Live Tatsu imports are unavailable in Core Beta.", ephemeral=True)
+            return
         if not can_import(interaction):
             await interaction.response.send_message("Discord Administrator and an enabled leveling module are required.", ephemeral=True)
             return
@@ -78,13 +90,15 @@ class ConfirmImport(discord.ui.View):
             cog.import_running = False
 
 
-def mrp_guild():
+def mrp_guild(bot):
+    if getattr(bot, "core_database", None):
+        return discord.Object(id=BETA_GUILD)
     value = os.getenv("PORTALBOT_LEGACY_REALM_GUILD_ID", "")
     return discord.Object(id=int(value)) if value.isdecimal() and int(value) > 0 else None
 
 
 async def setup(bot):
-    guild = mrp_guild()
+    guild = mrp_guild(bot)
     if guild is None:
         return
     root = MRPGroup(name="mrp", description="Minecraft Realm Portal")
@@ -95,6 +109,6 @@ async def setup(bot):
 
 
 async def teardown(bot):
-    guild = mrp_guild()
+    guild = mrp_guild(bot)
     if guild is not None:
         bot.tree.remove_command("mrp", guild=guild)

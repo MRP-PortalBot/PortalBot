@@ -151,7 +151,7 @@ def image_asset(data, size):
             pass
 
 
-def community_rows(member, profile, fields, role_ids):
+def community_rows(member, profile, fields, role_ids, *, core_score=None, use_core=False):
     guild = member.guild
     if str(guild.id) != profile.guild_id or str(member.id) != profile.player.DiscordLongID:
         raise ValueError("Community card identity must belong to this member and server.")
@@ -167,6 +167,14 @@ def community_rows(member, profile, fields, role_ids):
         ] if "roles" in fields else [],
     }
     requested = set(fields)
+    if use_core:
+        if core_score and core_score["xp"] >= 0:
+            xp = core_score["xp"]
+            level, fraction, target = calculate_level(xp)
+            values.update(level=[(f"{level:,}", None)], xp=[(f"{xp:,} XP", None)],
+                          rank=[(f"#{core_score['rank']:,}", None)],
+                          progress=[(XPProgress(xp, target, fraction), None)])
+        return {key: values[key] for key in fields if values.get(key)}
     for module, (keys, provider) in FIELD_PROVIDERS.items():
         selected = requested.intersection(keys)
         if selected and module_enabled(guild.id, module):
@@ -440,21 +448,28 @@ def render_community_card(
     return discord.File(output, filename="community_profile.png", description="\n".join(description)[:1024])
 
 
-async def generate_community_card(member, profile, *, own=False):
+async def generate_community_card(member, profile, *, own=False, core_data=None):
     guild = member.guild
-    settings = card_settings(guild.id)
+    if core_data is not None:
+        core_settings, core_branding, minecraft, score = core_data
+        settings = SimpleNamespace(**(DEFAULTS | core_settings))
+    else:
+        settings = card_settings(guild.id)
     visible = set(json.loads(settings.visible))
     ordering = json.loads(settings.ordering)
     fields = [key for key in [*ordering, *(key for key in FIELDS if key not in ordering)] if key in visible]
-    values = community_rows(member, profile, fields, set(json.loads(settings.roles)))
-    branding = resolve_branding(guild.id, "profile") if settings.inherit_branding else {}
+    values = community_rows(member, profile, fields, set(map(str, json.loads(settings.roles))),
+                            use_core=core_data is not None, core_score=score if core_data is not None else None)
+    branding = {}
+    if settings.inherit_branding:
+        branding = core_branding if core_data is not None else resolve_branding(guild.id, "profile")
     background = settings.background or branding.get("banner")
     logo = settings.logo or branding.get("thumbnail") or branding.get("author_icon")
     accent = settings.accent if settings.accent is not None else branding.get("color", 0x77CBAC)
     title = settings.title
-    gamertag, verified = association(profile.player)
+    gamertag, verified = minecraft if core_data is not None else association(profile.player)
     checkin = None
-    if own and module_enabled(guild.id, "realm_profiles"):
+    if core_data is None and own and module_enabled(guild.id, "realm_profiles"):
         latest = last_manual_checkin(guild.id, member.id)
         checkin = f"{latest.checked_in_at:%b %d, %Y}" if latest else "None yet"
     async with httpx.AsyncClient(timeout=4, trust_env=False, follow_redirects=False) as client:

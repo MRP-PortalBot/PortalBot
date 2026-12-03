@@ -5,7 +5,12 @@ from discord.ext import commands
 from discord import app_commands, Embed, Color, File
 
 import asyncio
+from types import SimpleNamespace
+
 from utils.database import __database as database
+from utils.database.core_configuration import CoreConfiguration
+from utils.database.core_levels import CoreLevels
+from utils.database.core_profiles import CoreProfiles
 from utils.core_features.__guild import discord_administrator, feature_staff, platform_administrator, module_enabled, legacy_realm_guild
 from utils.helpers.__logging_module import get_log
 from utils.admin.bot_management.__guild_settings import notification_role
@@ -31,6 +36,9 @@ class LevelSystemCommands(commands.GroupCog, name="levels"):
     @app_commands.command(name="manage", description="Configure and reconcile level roles.")
     @app_commands.guild_only()
     async def manage(self, interaction: discord.Interaction):
+        if getattr(self.bot, "core_database", None):
+            await interaction.response.send_message("Level rewards require approved Beta roles.", ephemeral=True)
+            return
         if not can_manage_levels(interaction):
             await interaction.response.send_message("Leveling staff access is required.", ephemeral=True)
             return
@@ -138,15 +146,22 @@ class LevelSystemCommands(commands.GroupCog, name="levels"):
         description="View the top XP earners in this server (paginated).",
     )
     async def leaderboard(self, interaction: discord.Interaction):
+        core = getattr(self.bot, "core_database", None)
+        if core:
+            config = await CoreConfiguration(core).guild(interaction.guild_id)
+            if not config or not config.module_enabled("levels"):
+                await interaction.response.send_message("Leveling is unavailable here.", ephemeral=True)
+                return
         await interaction.response.defer()
 
-        top_scores = (
-            database.ServerScores.select()
-            .where(database.ServerScores.ServerID == str(interaction.guild.id))
-            .order_by(database.ServerScores.Score.desc())
-        )
-
-        entries = list(top_scores)
+        if core:
+            entries = [SimpleNamespace(DiscordName=row["display_name"], DiscordLongID=row["discord_id"],
+                       Level=row["level"], Score=row["xp"])
+                       for row in await CoreLevels(core).leaderboard(interaction.guild_id)]
+        else:
+            entries = list(database.ServerScores.select()
+                           .where(database.ServerScores.ServerID == str(interaction.guild.id))
+                           .order_by(database.ServerScores.Score.desc()))
         if not entries:
             await interaction.followup.send("No users with XP found for this server.")
             return
@@ -160,36 +175,35 @@ class LevelSystemCommands(commands.GroupCog, name="levels"):
         await interaction.response.defer(ephemeral=True, thinking=True)
 
         target = user or interaction.user
-
-        # Get this user's score
-        score_entry = database.ServerScores.get_or_none(
-            (database.ServerScores.DiscordLongID == str(target.id))
-            & (database.ServerScores.ServerID == str(interaction.guild.id))
-        )
-
-        if not score_entry:
-            await interaction.followup.send(
-                f"{target.display_name} has no XP recorded."
+        core = getattr(self.bot, "core_database", None)
+        if core:
+            score = await CoreProfiles(core).card_score(interaction.guild_id, target.id)
+            if not score:
+                await interaction.followup.send(f"{target.display_name} has no XP recorded.")
+                return
+            current_score, rank = score["xp"], score["rank"]
+            current_level = calculate_level(current_score)[0]
+        else:
+            score_entry = database.ServerScores.get_or_none(
+                (database.ServerScores.DiscordLongID == str(target.id))
+                & (database.ServerScores.ServerID == str(interaction.guild.id))
             )
-            return
+            if not score_entry:
+                await interaction.followup.send(f"{target.display_name} has no XP recorded.")
+                return
+            all_scores = (
+                database.ServerScores.select()
+                .where(database.ServerScores.ServerID == str(interaction.guild.id))
+                .order_by(database.ServerScores.Score.desc())
+            )
+            rank = 1
+            for entry in all_scores:
+                if entry.DiscordLongID == str(target.id):
+                    break
+                rank += 1
+            current_level, current_score = score_entry.Level, score_entry.Score
 
-        # Calculate their rank
-        all_scores = (
-            database.ServerScores.select()
-            .where(database.ServerScores.ServerID == str(interaction.guild.id))
-            .order_by(database.ServerScores.Score.desc())
-        )
-
-        rank = 1
-        for entry in all_scores:
-            if entry.DiscordLongID == str(target.id):
-                break
-            rank += 1
-
-        # Progress to next level
-        current_level = score_entry.Level
-        current_score = score_entry.Score
-        _, progress, next_level_score = calculate_level(current_score)
+        _, _, next_level_score = calculate_level(current_score)
         to_next = next_level_score - current_score
 
         embed = discord.Embed(
@@ -295,6 +309,9 @@ class LevelSystemCommands(commands.GroupCog, name="levels"):
         )
 
     async def list_roles(self, interaction: discord.Interaction):
+        if getattr(self.bot, "core_database", None):
+            await interaction.response.send_message("No level reward roles are authorized in Beta.", ephemeral=True)
+            return
         await interaction.response.defer(ephemeral=True, thinking=True)
 
         roles = (
