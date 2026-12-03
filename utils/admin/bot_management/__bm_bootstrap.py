@@ -8,9 +8,10 @@ from utils.helpers.__logging_module import get_log
 from utils.core_features.__constants import ConsoleColors
 from utils.admin.bot_management.__bm_logic import initialize_db
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
-from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD
+from utils.database.core_configuration import BETA_GUILD
 
 _log = get_log(__name__)
+BETA_GITHUB_LOG_CHANNEL = 791795341153927181
 
 
 class BotManagementBootstrap(commands.Cog):
@@ -95,7 +96,7 @@ class BotManagementBootstrap(commands.Cog):
 
     async def _notify_beta_ready(self, git_version: str):
         guild = self.bot.get_guild(BETA_GUILD)
-        channel = guild.get_channel(BETA_CHANNEL) if guild else None
+        channel = guild.get_channel(BETA_GITHUB_LOG_CHANNEL) if guild else None
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != BETA_GUILD:
             _log.warning("Approved Beta ready channel is unavailable.")
             return
