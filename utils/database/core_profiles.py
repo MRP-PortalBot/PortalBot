@@ -9,6 +9,15 @@ from pymysql.err import IntegrityError
 from .core_beta import rows
 from .core_configuration import BETA_GUILD, SYNTHETIC_ID_START, snowflake
 
+CONSOLE_FIELDS = ("playstation", "switch_name", "switch_nnid")
+MIGRATION_FIXTURE = re.compile(r"Fixture-[0-9a-f]{12}")
+
+
+def console_value(value):
+    if not value or value.casefold() == "none" or MIGRATION_FIXTURE.fullmatch(value):
+        return None
+    return value
+
 
 class CoreProfiles:
     def __init__(self, database):
@@ -178,7 +187,13 @@ class CoreProfiles:
             LEFT JOIN verified_minecraft_accounts v ON v.discord_id=p.discord_id
             WHERE p.discord_id=%s
             """, (SYNTHETIC_ID_START, SYNTHETIC_ID_START, discord_id))
-        return result[0] if result else None
+        if not result:
+            return None
+        profile = result[0]
+        for field in CONSOLE_FIELDS:
+            if field in profile:
+                profile[field] = console_value(profile[field])
+        return profile
 
     async def community_profile(self, guild_id, discord_id):
         guild_id, discord_id = snowflake(guild_id), snowflake(discord_id)
