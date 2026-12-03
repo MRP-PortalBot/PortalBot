@@ -8,6 +8,7 @@ from utils.helpers.__logging_module import get_log
 from utils.core_features.__constants import ConsoleColors
 from utils.admin.bot_management.__bm_logic import initialize_db
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
+from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD
 
 _log = get_log(__name__)
 
@@ -23,11 +24,14 @@ class BotManagementBootstrap(commands.Cog):
         if self._ran_ready_once:
             return
         self._ran_ready_once = True
+        now = datetime.now()
         if getattr(self.bot, "core_database", None):
+            git_version = await self._git_version()
+            self._print_banner(now, git_version, database_source="Core Beta")
+            await self._notify_beta_ready(git_version)
             _log.info("Core Beta bootstrap complete.")
             return
 
-        now = datetime.now()
         _log.info(f"Bot ready at {now}. Running bootstrap...")
 
         # initialize_db manages its own Peewee connection state. Wrapping it in
@@ -56,9 +60,9 @@ class BotManagementBootstrap(commands.Cog):
             _log.error(f"Error fetching Git version: {e}", exc_info=True)
             return "ERROR"
 
-    def _print_banner(self, now: datetime, git_version: str):
-        db_src = "External" if not os.getenv("USEREAL") else "localhost"
-        db_color = ConsoleColors.OKGREEN if db_src == "External" else ConsoleColors.FAIL
+    def _print_banner(self, now: datetime, git_version: str, *, database_source=None):
+        db_src = database_source or ("External" if not os.getenv("USEREAL") else "localhost")
+        db_color = ConsoleColors.FAIL if db_src == "localhost" else ConsoleColors.OKGREEN
         db_warning = (
             f"{ConsoleColors.WARNING}WARNING: Not recommended to use SQLite.{ConsoleColors.ENDC}"
             if db_src == "localhost"
@@ -87,7 +91,23 @@ class BotManagementBootstrap(commands.Cog):
     {ConsoleColors.WARNING}Statistics{ConsoleColors.ENDC}
     Guilds: {len(self.bot.guilds)}
     Members: {len(self.bot.users)}
-    """)
+    """, flush=True)
+
+    async def _notify_beta_ready(self, git_version: str):
+        guild = self.bot.get_guild(BETA_GUILD)
+        channel = guild.get_channel(BETA_CHANNEL) if guild else None
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != BETA_GUILD:
+            _log.warning("Approved Beta ready channel is unavailable.")
+            return
+        try:
+            await channel.send(
+                f"PortalBot Beta is ready on Core Beta (version `{git_version}`).",
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.HTTPException as error:
+            _log.warning("Beta ready notification failed (HTTP %s).", error.status)
+        else:
+            _log.info("Beta ready notification sent to the approved test channel.")
 
     async def _notify_github_log(self):
         bot_data = get_bot_data_for_server(448488274562908170)
