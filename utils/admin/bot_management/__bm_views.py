@@ -71,7 +71,8 @@ class SettingModal(discord.ui.Modal):
 class CoreGuildConfigPanel(discord.ui.View):
     sections = ("Overview", "General", "Branding", "Modules", "Channels")
 
-    def __init__(self, interaction, repository, config, preferences, section, wizard, *, field=None, feature=""):
+    def __init__(self, interaction, repository, config, preferences, section, wizard, *,
+                 field=None, feature="", edit_message=None):
         super().__init__(timeout=300)
         self.actor_id = interaction.user.id
         self.repo = repository
@@ -81,6 +82,7 @@ class CoreGuildConfigPanel(discord.ui.View):
         self.wizard = wizard
         self.field = field
         self.feature = feature
+        self.edit_message = edit_message or interaction.edit_original_response
         self.add_item(PanelSelect(self, [(s, s) for s in self.sections], "Configuration section",
                                   self.navigate, selected=section))
         options = {
@@ -133,7 +135,8 @@ class CoreGuildConfigPanel(discord.ui.View):
             await interaction.response.send_message("Guild configuration is unavailable.", ephemeral=True)
             return
         panel = CoreGuildConfigPanel(interaction, self.repo, config, await self.repo.preferences(BETA_GUILD),
-                                   section, self.wizard, field=field, feature=self.feature if feature is None else feature)
+                                   section, self.wizard, field=field, feature=self.feature if feature is None else feature,
+                                   edit_message=self.edit_message)
         await interaction.response.edit_message(content=status, embed=panel.embed(), view=panel)
 
     async def navigate(self, interaction, section):
@@ -147,7 +150,7 @@ class CoreGuildConfigPanel(discord.ui.View):
             await self.redraw(interaction, self.section, field=field)
             return
         panel = CoreGuildConfigPanel(interaction, self.repo, self.config, self.prefs, self.section, self.wizard,
-                                    field=field, feature=self.feature)
+                                    field=field, feature=self.feature, edit_message=self.edit_message)
         if self.section == "Branding":
             current = (await self.repo.branding(BETA_GUILD, self.feature)).get(field)
             if field == "color" and current is not None:
@@ -159,6 +162,7 @@ class CoreGuildConfigPanel(discord.ui.View):
                 current = "true" if current else "false"
             label = GENERAL[field]
         await interaction.response.send_modal(SettingModal(panel, label, current))
+        await self.edit_message(embed=panel.embed(), view=panel)
 
     async def save(self, interaction, value, *, category=None, field=None):
         field = field or self.field

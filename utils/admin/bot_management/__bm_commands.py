@@ -262,7 +262,7 @@ class ConfigCommands(app_commands.Group):
             section = WIZARD[config.setup_step] if wizard and config.setup_step < len(WIZARD) else "Overview"
             panel = CoreGuildConfigPanel(interaction, repository, config, await repository.preferences(interaction.guild_id),
                                         section if section in CoreGuildConfigPanel.sections else "Overview", wizard)
-            await interaction.followup.send(embed=panel.embed(), view=panel, ephemeral=True)
+            await interaction.edit_original_response(embed=panel.embed(), view=panel)
             return
         if not guild_administrator(interaction.guild, interaction.user):
             await interaction.response.send_message("Guild administrator permission is required.", ephemeral=True)
