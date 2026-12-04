@@ -1,4 +1,5 @@
 """Ephemeral guild administration panel with stage-aware navigation."""
+import asyncio
 import json
 
 import discord
@@ -72,6 +73,19 @@ class SettingModal(discord.ui.Modal):
         await self.panel.save(interaction, value)
 
 
+class BotAvatarModal(discord.ui.Modal, title="Upload a bot avatar"):
+    def __init__(self, panel):
+        super().__init__()
+        self.panel = panel
+        self.image = discord.ui.FileUpload(min_values=1, max_values=1)
+        self.add_item(discord.ui.Label(text="Avatar image for this server", component=self.image,
+                                       description="Upload a PNG, JPEG, GIF or WebP image up to 2 MB."))
+
+    async def on_submit(self, interaction):
+        if await self.panel.interaction_check(interaction):
+            await self.panel.apply_avatar(interaction, self.image.values[0])
+
+
 class CoreGuildConfigPanel(discord.ui.View):
     sections = SECTIONS
 
@@ -94,8 +108,9 @@ class CoreGuildConfigPanel(discord.ui.View):
         channel_fields = {key: CHANNELS[key] for key in (*ROUTES, "blocked_channels")
                           if config.is_mrp or key not in MRP_CHANNEL_FIELDS}
         self.fields = {
-            "General": {key: GENERAL[key] for key in PREFERENCES | LEVEL_FIELDS | EXTRA_FIELDS},
-            "Branding": {**BRAND_FIELDS, "nickname": "Bot nickname (guild-wide)"},
+            "General": {**{key: GENERAL[key] for key in PREFERENCES | LEVEL_FIELDS | EXTRA_FIELDS},
+                        "bot_avatar": "Bot avatar in this server"},
+            "Branding": BRAND_FIELDS,
             "Modules": available,
             "Permissions": {key: label for key, label in available.items() if key in DELEGATED_MODULES},
             "Channels": channel_fields,
@@ -111,10 +126,13 @@ class CoreGuildConfigPanel(discord.ui.View):
             choices = {"guild": "Guild defaults", "utility": "Utility", **available}
             self.add_item(PanelSelect(self, choices.items(), "Branding scope", self.select_feature,
                                       row=2, selected=feature or "guild"))
-            if field and field != "nickname":
+            if field:
                 self.add_item(PanelButton("Reset property", self.clear, row=3))
             if feature:
                 self.add_item(PanelButton("Reset feature branding", self.confirm_reset, row=3))
+        if section == "General" and field == "bot_avatar":
+            self.add_item(PanelButton("Upload avatar", self.upload_avatar, row=3))
+            self.add_item(PanelButton("Reset to default", self.reset_avatar, row=3))
         if section == "Modules" and field:
             self.add_item(PanelButton("Disable" if field in config.enabled_modules else "Enable", self.toggle, row=3))
         if section == "Channels" and field:
@@ -159,7 +177,12 @@ class CoreGuildConfigPanel(discord.ui.View):
             embed.add_field(name="External destinations", value="Core Beta outbound restrictions apply.", inline=False)
         if self.field in self.fields:
             value = self.current()
-            display = str(value) if value is not None else "Not configured"
+            if self.field == "bot_avatar":
+                display = "Server avatar" if value else "Default bot avatar"
+                if value:
+                    embed.set_thumbnail(url=value)
+            else:
+                display = str(value) if value is not None else "Not configured"
             embed.add_field(name=self.fields[self.field], value=discord.utils.escape_mentions(display[:1000]), inline=False)
         return embed
 
@@ -176,11 +199,14 @@ class CoreGuildConfigPanel(discord.ui.View):
             return None
         if section == "Modules":
             return field in self.config.enabled_modules
-        if section in {"General", "Branding"} and field == "nickname":
-            return prefs.get("nickname")
         if section == "Branding":
             return (await self.repo.branding(guild_id, feature, inherit=False)).get(field)
         if section == "General":
+            if field == "nickname":
+                return prefs.get("nickname") or (self.guild.me.nick if self.guild.me else None)
+            if field == "bot_avatar":
+                avatar = self.guild.me.guild_avatar if self.guild.me else None
+                return avatar.url if avatar else None
             if field == "prefix":
                 return prefs.get("prefix") or DEFAULT_PREFIX
             if field in EXTRA_FIELDS:
@@ -200,15 +226,18 @@ class CoreGuildConfigPanel(discord.ui.View):
             return (await CoreProfiles(self.repo.database).card_settings(guild_id)).get(field)
         return None
 
-    async def redraw(self, interaction, section, *, field=None, feature=None, status=None, wizard=None):
-        await interaction.response.defer()
+    async def redraw(self, interaction, section, *, field=None, feature=None, status=None, wizard=None,
+                     current=discord.utils.MISSING):
+        if not interaction.response.is_done():
+            await interaction.response.defer()
         guild_id = self.config.guild_id
         config = await self.repo.guild(guild_id)
         prefs = await self.repo.preferences(guild_id)
         feature = self.feature if feature is None else feature
-        current = field in config.enabled_modules if section == "Modules" and field else (
-            await self.load_value(section, field, feature, prefs)
-        )
+        if current is discord.utils.MISSING:
+            current = field in config.enabled_modules if section == "Modules" and field else (
+                await self.load_value(section, field, feature, prefs)
+            )
         panel = CoreGuildConfigPanel(interaction, self.repo, config, prefs, section,
                                      self.wizard if wizard is None else wizard, field=field,
                                      feature=feature, edit_message=self.edit_message, current=current)
@@ -221,7 +250,7 @@ class CoreGuildConfigPanel(discord.ui.View):
         await self.redraw(interaction, self.section, field=self.field, feature="" if feature == "guild" else feature)
 
     async def select_field(self, interaction, field):
-        if self.section in {"Modules", "Channels", "Roles", "Permissions"} or (
+        if field == "bot_avatar" or self.section in {"Modules", "Channels", "Roles", "Permissions"} or (
                 self.section == "Community Profiles" and field in {"visible", "roles"}):
             await self.redraw(interaction, self.section, field=field)
             return
@@ -245,6 +274,7 @@ class CoreGuildConfigPanel(discord.ui.View):
         category = category or self.section.lower()
         if field == "nickname":
             category = "general"
+            await interaction.response.defer()
         try:
             if category == "permissions":
                 roles = json.loads(value)
@@ -262,11 +292,65 @@ class CoreGuildConfigPanel(discord.ui.View):
                     self.config.guild_id, self.actor_id, category, field, value, feature=self.feature,
                 )
         except (PermissionError, ValueError) as error:
-            await interaction.response.send_message(str(error), ephemeral=True)
+            if interaction.response.is_done():
+                await interaction.edit_original_response(content=str(error))
+            else:
+                await interaction.response.send_message(str(error), ephemeral=True)
             return
+        status = "Saved." if changed else "No change."
+        current = discord.utils.MISSING
+        if field == "nickname":
+            member = interaction.guild.me
+            try:
+                if member is None:
+                    raise ValueError("PortalBot's server member is unavailable.")
+                updated = await member.edit(nick=value, reason=f"PortalBot configuration by {self.actor_id}")
+                current = updated.nick if updated is not None else value
+                status = "Server nickname applied." if value else "Server nickname reset."
+            except discord.Forbidden:
+                status = "Nickname saved. Give PortalBot Change Nickname permission and save again."
+            except discord.HTTPException:
+                status = "Nickname saved. Discord could not apply it. Try saving again."
+            except ValueError as error:
+                status = str(error)
         section = WIZARD[value] if category == "setup" and self.wizard and value < 6 else self.section
         await self.redraw(interaction, section, field=None if category == "setup" else field,
-                          status="Saved." if changed else "No change.")
+                          status=status, current=current)
+
+    async def upload_avatar(self, interaction):
+        await interaction.response.send_modal(BotAvatarModal(self))
+
+    async def reset_avatar(self, interaction):
+        await self.apply_avatar(interaction, None)
+
+    async def apply_avatar(self, interaction, attachment):
+        await interaction.response.defer()
+        member = interaction.guild.me
+        try:
+            if member is None:
+                raise ValueError("PortalBot's server member is unavailable.")
+            image = None
+            if attachment is not None:
+                if not 0 < attachment.size <= 2 * 1024 * 1024:
+                    raise ValueError("Upload an image no larger than 2 MB.")
+                async with asyncio.timeout(8):
+                    image = await attachment.read()
+                if not 0 < len(image) <= 2 * 1024 * 1024:
+                    raise ValueError("Upload an image no larger than 2 MB.")
+            try:
+                updated = await member.edit(avatar=image, reason=f"PortalBot configuration by {self.actor_id}")
+            except ValueError:
+                raise ValueError("Upload a valid PNG, JPEG, GIF or WebP image.") from None
+        except (OSError, TimeoutError, discord.HTTPException):
+            await interaction.edit_original_response(content="Discord could not update the server avatar. Try again.")
+            return
+        except ValueError as error:
+            await interaction.edit_original_response(content=str(error))
+            return
+        avatar = updated.guild_avatar if updated is not None else None
+        await self.redraw(interaction, "General", field="bot_avatar",
+                          status="Server avatar updated." if attachment else "Server avatar reset.",
+                          current=avatar.url if avatar else None)
 
     def validate_roles(self, identifiers, *, community=False):
         for identifier in identifiers:
@@ -382,7 +466,7 @@ class GuildConfigPanel(discord.ui.View):
         channel_fields = {key: label for key, label in CHANNELS.items()
                           if legacy_realm_guild(guild.id) or key not in MRP_CHANNEL_FIELDS}
         fields = {
-            "General": GENERAL, "Branding": {**BRAND_FIELDS, "nickname": "Bot nickname (guild-wide)"},
+            "General": GENERAL, "Branding": BRAND_FIELDS,
             "Channels": channel_fields, "Roles": ROLES,
             "Permissions": {key: label for key, label in MODULES.items() if key in DELEGABLE_MODULES and module_available(guild.id, key)},
             "Modules": dict(available_modules), "Community Profiles": CARD_OPTIONS,

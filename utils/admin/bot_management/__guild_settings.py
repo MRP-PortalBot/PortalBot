@@ -21,7 +21,7 @@ _log = get_log(__name__)
 
 GENERAL = {
     "server_name": "Community name",
-    "nickname": "Bot nickname",
+    "nickname": "Bot nickname in this server",
     "timezone": "Timezone (IANA name)",
     "server_desc": "Description",
     "server_invite": "Community invite",

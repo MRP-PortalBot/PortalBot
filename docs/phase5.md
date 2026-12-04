@@ -25,6 +25,10 @@ Both the PortalBot Beta test guild and Coastal Craft use the normal Beta command
 
 Live Microsoft/Xbox authorization, upstream Stories capabilities, Discord permissions and interactive testing are owner-led. Coastal Craft profile access follows the guild's setup and Profiles module setting. Gamertag resolution for old unlinked historical entries is limited by the migrated source data. See the deployment run and Apollo startup status in the closeout report.
 
+## Server bot profile
+
+Discord administrators can edit **Bot nickname in this server** and **Bot avatar in this server** in `/configure guild → General`. The nickname uses Discord's Change Nickname permission. Upload or reset the avatar from the avatar setting. Both controls apply to the bot member in the selected guild.
+
 ## Beta command synchronization
 
 Discord administrators can edit the guild's prefix in `/configure guild → General → Prefix`. The default is `>`. Changes apply immediately to `sync` in the approved testing channel. The bot mention remains available as a prefix.
