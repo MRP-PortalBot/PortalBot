@@ -7,7 +7,7 @@ from typing import Union, Literal
 from utils.helpers.__checks import has_admin_level
 from utils.core_features.__constants import EmbedColors
 from utils.helpers.__logging_module import get_log
-from utils.database.core_configuration import BETA_TEST_CHANNELS
+from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
 
 _log = get_log(__name__)
 
@@ -24,15 +24,14 @@ class AdminCommands(commands.Cog):
         action: Union[Literal["global", "all"], discord.Guild],
     ):
         try:
-            if getattr(self.bot, "core_database", None):
-                if (ctx.guild is None or BETA_TEST_CHANNELS.get(ctx.guild.id) != ctx.channel.id
-                        or not isinstance(action, discord.Guild) or action.id not in BETA_TEST_CHANNELS):
-                    return
-                self.bot.tree.copy_global_to(guild=action)
-                await self.bot.tree.sync(guild=action)
-                await ctx.send("Beta guild commands synchronized.", allowed_mentions=discord.AllowedMentions.none())
+            core = getattr(self.bot, "core_database", None)
+            if core and (ctx.guild is None or BETA_TEST_CHANNELS.get(ctx.guild.id) != ctx.channel.id):
                 return
+
             if isinstance(action, discord.Guild):
+                if core and action.id not in BETA_TEST_CHANNELS:
+                    await ctx.send("Choose an approved Beta testing guild.", allowed_mentions=discord.AllowedMentions.none())
+                    return
                 embed = discord.Embed(
                     color=discord.Color.gold(),
                     title="Sync",
@@ -40,7 +39,8 @@ class AdminCommands(commands.Cog):
                 )
                 message = await ctx.send(embed=embed)
 
-                self.bot.tree.copy_global_to(guild=action)
+                if core:
+                    self.bot.tree.copy_global_to(guild=action)
                 await self.bot.tree.sync(guild=action)
 
                 embed.color = discord.Color.green()
@@ -52,16 +52,27 @@ class AdminCommands(commands.Cog):
 
             elif action in ["global", "all"]:
                 view = ui.View(timeout=30)
+                scope = "global" if action == "global" else "all approved Beta guild" if core else "all guild"
 
                 async def confirm(interaction: discord.Interaction):
-                    if interaction.user.id != ctx.author.id or not platform_administrator(interaction.user.id):
+                    if interaction.user.id != ctx.author.id or interaction.guild_id != getattr(ctx.guild, 'id', None) or interaction.channel_id != ctx.channel.id:
                         await interaction.response.send_message("Permission denied.", ephemeral=True)
                         return
+                    permitted = (await CoreConfiguration(core).permit_tier(interaction.user.id) >= 3
+                                 if core else platform_administrator(interaction.user.id))
+                    if not permitted:
+                        _log.warning("Sync confirmation denied for user %s", interaction.user.id)
+                        await interaction.response.send_message("Permission denied.", ephemeral=True)
+                        return
+                    if view.is_finished():
+                        await interaction.response.send_message("This confirmation has already been used.", ephemeral=True)
+                        return
+                    view.stop()
                     await interaction.response.edit_message(
                         embed=discord.Embed(
                             color=discord.Color.gold(),
                             title="Sync",
-                            description="Syncing all commands... Please wait.",
+                            description=f"Synchronizing {scope} commands…",
                         ),
                         view=None,
                     )
@@ -70,13 +81,20 @@ class AdminCommands(commands.Cog):
                             await self.bot.tree.sync()
                         else:
                             for guild in self.bot.guilds:
-                                await self.bot.tree.sync(guild=discord.Object(guild.id))
+                                if core:
+                                    if guild.id not in BETA_TEST_CHANNELS:
+                                        continue
+                                    self.bot.tree.copy_global_to(guild=guild)
+                                await self.bot.tree.sync(guild=guild)
+                                _log.info("Synced commands for guild %s", guild.id)
+
+                        _log.info("Completed %s sync requested by user %s", action, ctx.author.id)
 
                         await interaction.followup.send(
                             embed=discord.Embed(
                                 color=discord.Color.green(),
                                 title="Sync Complete",
-                                description=f"✅ Successfully synced `{action}` commands.",
+                                description=f"✅ Successfully synchronized {scope} commands.",
                             )
                         )
                     except Exception as e:
@@ -93,6 +111,10 @@ class AdminCommands(commands.Cog):
                     if interaction.user.id != ctx.author.id:
                         await interaction.response.send_message("Permission denied.", ephemeral=True)
                         return
+                    if view.is_finished():
+                        await interaction.response.send_message("This confirmation has already been used.", ephemeral=True)
+                        return
+                    view.stop()
                     await interaction.response.edit_message(
                         embed=discord.Embed(
                             color=EmbedColors.red,
@@ -125,8 +147,8 @@ class AdminCommands(commands.Cog):
                 await ctx.send(
                     embed=discord.Embed(
                         color=EmbedColors.gold,
-                        title="Confirm Global Sync",
-                        description="Are you sure you want to sync all commands?",
+                        title="Confirm Sync",
+                        description=f"Synchronize {scope} commands?",
                     ),
                     view=view,
                 )

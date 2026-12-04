@@ -27,4 +27,4 @@ Live Microsoft/Xbox authorization, upstream Stories capabilities, Discord permis
 
 ## Beta command synchronization
 
-The Beta startup sync registers the current application commands in both approved guilds and removes the retired global /configure registration if it still includes server. If a client caches old commands, reload Discord. An authorized Beta operator can rerun the guild sync with the existing sync prefix command and the guild ID in its approved test channel.
+The Beta startup sync registers the current application commands in both approved guilds and removes the retired global /configure registration if it still includes server. If a client caches old commands, reload Discord. In either approved Beta testing channel, a P3+ operator can run `>sync <guild ID>`, `>sync all` for both approved Beta guilds, or `>sync global` for Beta's global command scope. The last two require confirmation. Guild sync preserves guild-specific commands as well as shared commands. The global sync only replaces the Beta application's global registration.
