@@ -7,6 +7,7 @@ import unittest
 import discord
 
 from utils.admin.bot_management.__bm_commands import setup
+from utils.admin.bot_management.__bm_views import CoreGuildConfigPanel, SECTIONS
 from utils.database.core_configuration import BETA_GUILD, COASTAL_BETA_GUILD, BETA_MINECRAFT_CHANNELS, GuildConfig
 from utils.database.core_minecraft import CoreMinecraft
 from utils.minecraft.activity_credit import credited_totals
@@ -25,13 +26,28 @@ class MinecraftTests(unittest.IsolatedAsyncioTestCase):
         minecraft = tree.get_command("minecraft", guild=guild)
         self.assertEqual({command.name for command in minecraft.commands}, {"status", "players", "timeline", "leaderboard", "panel", "refresh"})
         coastal = discord.Object(id=COASTAL_BETA_GUILD)
-        self.assertEqual({c.name for c in tree.get_command("configure", guild=coastal).commands}, {"guild", "minecraft"})
+        self.assertEqual({c.name for c in tree.get_command("configure", guild=coastal).commands}, {"guild", "minecraft", "setup"})
         self.assertIsNone(tree.get_command("mrp", guild=coastal))
         self.assertEqual(BETA_MINECRAFT_CHANNELS[COASTAL_BETA_GUILD], 1578497285409480907)
         for registered in (minecraft, tree.get_command("configure", guild=coastal)):
             self.assertEqual(registered.to_dict(tree)["name"], registered.name)
         self.assertIsNone(tree.get_command("minecraft"))
         self.assertEqual(discord.__version__, "2.7.1")
+
+    async def test_coastal_uses_the_existing_full_core_panel(self):
+        config = GuildConfig(COASTAL_BETA_GUILD, "America/Chicago", 0, None, frozenset({"minecraft"}), False)
+        interaction = SimpleNamespace(
+            guild=SimpleNamespace(name="Coastal Craft", id=COASTAL_BETA_GUILD),
+            user=SimpleNamespace(id=23, guild_permissions=discord.Permissions(administrator=True)),
+            guild_id=COASTAL_BETA_GUILD,
+            edit_original_response=None,
+        )
+        panel = CoreGuildConfigPanel(interaction, None, config, {}, "Modules", True, field="minecraft")
+        self.assertEqual(tuple(option.value for option in panel.children[0].options), SECTIONS)
+        self.assertTrue(next(option.default for option in panel.children[1].options if option.value == "minecraft"))
+        self.assertIn("Disable", [getattr(item, "label", None) for item in panel.children])
+        self.assertTrue(await panel.interaction_check(interaction))
+        self.assertFalse(config.module_enabled("profile"))
 
     def test_module_is_opt_in_and_guild_scoped(self):
         self.assertFalse(GuildConfig(BETA_GUILD, "UTC", 6, None, frozenset(), False).module_enabled("minecraft"))

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pymysql.err import IntegrityError
 
 from .core_beta import rows
-from .core_configuration import BETA_GUILD, SYNTHETIC_ID_START, snowflake
+from .core_configuration import BETA_TEST_CHANNELS, SYNTHETIC_ID_START, snowflake
 
 CONSOLE_FIELDS = ("playstation", "switch_name", "switch_nnid")
 MIGRATION_FIXTURE = re.compile(r"Fixture-[0-9a-f]{12}")
@@ -43,7 +43,7 @@ class CoreProfiles:
 
     async def record_membership(self, guild_id, discord_id, *, active, display_name=None, nickname=None):
         guild_id, discord_id = snowflake(guild_id), self._identity(discord_id)
-        if guild_id != BETA_GUILD:
+        if guild_id not in BETA_TEST_CHANNELS:
             return False
 
         def operation(conn):
@@ -197,7 +197,7 @@ class CoreProfiles:
 
     async def community_profile(self, guild_id, discord_id):
         guild_id, discord_id = snowflake(guild_id), snowflake(discord_id)
-        if guild_id != BETA_GUILD or discord_id >= SYNTHETIC_ID_START:
+        if guild_id not in BETA_TEST_CHANNELS or discord_id >= SYNTHETIC_ID_START:
             return None
         result = await self._database.fetch("""
             SELECT guild_id,discord_id,nickname,active,community,reset_at
@@ -207,7 +207,7 @@ class CoreProfiles:
 
     async def membership_history(self, guild_id, discord_id):
         guild_id, discord_id = snowflake(guild_id), self._identity(discord_id)
-        if guild_id != BETA_GUILD:
+        if guild_id not in BETA_TEST_CHANNELS:
             return []
         return await self._database.fetch("""SELECT active,occurred_at FROM membership_events
             WHERE guild_id=%s AND discord_id=%s ORDER BY occurred_at DESC,id DESC LIMIT 8
@@ -215,7 +215,7 @@ class CoreProfiles:
 
     async def card_settings(self, guild_id):
         guild_id = snowflake(guild_id)
-        if guild_id != BETA_GUILD:
+        if guild_id not in BETA_TEST_CHANNELS:
             return {}
         settings = await self._database.fetch("""
             SELECT inherit_branding,title,accent,background,logo,visible,ordering,roles
@@ -225,7 +225,7 @@ class CoreProfiles:
 
     async def card_score(self, guild_id, discord_id):
         guild_id, discord_id = snowflake(guild_id), self._identity(discord_id)
-        if guild_id != BETA_GUILD:
+        if guild_id not in BETA_TEST_CHANNELS:
             return None
         scores = await self._database.fetch("""
             SELECT s.xp,1+(SELECT COUNT(*) FROM level_scores x
@@ -272,7 +272,7 @@ class CoreProfiles:
     async def change_community(self, guild_id, discord_id, actor_id, action, *, community="", expected_reset=None):
         guild_id = snowflake(guild_id)
         discord_id, actor_id = self._identity(discord_id), self._identity(actor_id)
-        if guild_id != BETA_GUILD or action not in {"edit", "reset", "restore"}:
+        if guild_id not in BETA_TEST_CHANNELS or action not in {"edit", "reset", "restore"}:
             raise ValueError("Invalid community profile operation")
         if len(community) > 500:
             raise ValueError("Community details exceed the supported length")

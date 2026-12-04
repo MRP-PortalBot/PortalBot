@@ -1,6 +1,6 @@
 """Core Beta competition status for the local guild and its approved MRP binding."""
 
-from .core_configuration import BETA_GUILD, snowflake
+from .core_configuration import BETA_TEST_CHANNELS, snowflake
 from .core_mrp import CoreMRP
 
 
@@ -9,7 +9,8 @@ class CoreCompetitions:
         self._database = database
 
     async def summary(self, guild_id):
-        if snowflake(guild_id) != BETA_GUILD:
+        guild_id = snowflake(guild_id)
+        if guild_id not in BETA_TEST_CHANNELS:
             return (), ()
         local = await self._database.fetch("""
             SELECT c.theme,c.status,c.voting_end,

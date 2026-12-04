@@ -18,7 +18,7 @@ from pygit2 import Repository, GIT_DESCRIBE_TAGS
 
 from utils.database import __database as database
 from utils.database.core_beta import CoreBetaDatabase, CORE_SCHEMA
-from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD, COASTAL_BETA_GUILD, CoreConfiguration
+from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
 from utils.core_features.__constants import DEFAULT_PREFIX
 from utils.core_features.__guild import COMMAND_MODULES, platform_administrator, require_module, module_enabled
@@ -61,13 +61,7 @@ class PBCommandTree(app_commands.CommandTree):
         module = COMMAND_MODULES.get((interaction.data or {}).get("name"))
         core = self.bot.core_database
         if core:
-            root = (interaction.data or {}).get("name")
-            options = (interaction.data or {}).get("options") or []
-            coastal_allowed = interaction.guild_id == COASTAL_BETA_GUILD and (
-                root == "minecraft" or root == "configure" and options
-                and options[0]["name"] in {"guild", "minecraft"}
-            )
-            if (interaction.guild_id != BETA_GUILD and not coastal_allowed) or (
+            if interaction.guild_id not in BETA_TEST_CHANNELS or (
                 module and not await self.bot.core_module_enabled(interaction.guild_id, module)
             ):
                 if interaction.type is discord.InteractionType.autocomplete:
@@ -132,14 +126,14 @@ class PortalBot(commands.Bot):
 
     async def on_command_error(self, ctx: commands.Context, error: Exception):
         if self.core_database and (
-            ctx.guild is None or (ctx.guild.id, ctx.channel.id) != (BETA_GUILD, BETA_CHANNEL)
+            ctx.guild is None or BETA_TEST_CHANNELS.get(ctx.guild.id) != ctx.channel.id
         ):
             return
         await on_command_error_(self, ctx, error)
 
     async def process_commands(self, message: discord.Message):
         if self.core_database and (
-            message.guild is None or (message.guild.id, message.channel.id) != (BETA_GUILD, BETA_CHANNEL)
+            message.guild is None or BETA_TEST_CHANNELS.get(message.guild.id) != message.channel.id
         ):
             return
         await super().process_commands(message)
@@ -174,7 +168,7 @@ class PortalBot(commands.Bot):
         _log.info("Application extensions loaded.")
 
     async def core_module_enabled(self, guild_id, module):
-        if guild_id != BETA_GUILD and (guild_id, module) != (COASTAL_BETA_GUILD, "minecraft"):
+        if guild_id not in BETA_TEST_CHANNELS:
             return False
         config = await CoreConfiguration(self.core_database).guild(guild_id)
         return bool(config and config.module_enabled(module))

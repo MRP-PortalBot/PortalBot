@@ -6,7 +6,7 @@ from utils.core_features.__branding import apply_branding, brand_embed
 import discord
 from utils.database import __database as database
 from utils.database.core_beta import rows
-from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD, CoreConfiguration
+from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
 from utils.database.core_rules import CoreRules
 from utils.helpers.__logging_module import get_log
 
@@ -15,7 +15,7 @@ _core_publication_lock = asyncio.Lock()
 
 
 async def _core_publication(core, guild):
-    if guild.id != BETA_GUILD:
+    if guild.id not in BETA_TEST_CHANNELS:
         return None
     config = CoreConfiguration(core)
     settings = await config.guild(guild.id)
@@ -25,7 +25,7 @@ async def _core_publication(core, guild):
         SELECT p.display_name,p.description,p.invite_url,p.extra_info,r.channel_id,r.message_id
         FROM guild_preferences p JOIN guild_routes r ON r.guild_id=p.guild_id
         WHERE p.guild_id=%s AND r.route='rules' AND r.channel_id=%s
-        """, (guild.id, BETA_CHANNEL))
+        """, (guild.id, BETA_TEST_CHANNELS[guild.id]))
     if not found:
         return None
     record = found[0]
@@ -179,7 +179,7 @@ async def _update_rule_embed(guild, *, core=None):
             await core.transaction(lambda conn: rows(conn, """
                 UPDATE guild_routes SET message_id=%s
                 WHERE guild_id=%s AND route='rules' AND channel_id=%s AND message_id <=> %s
-                """, (new_msg.id, guild.id, BETA_CHANNEL, bot_data.rule_message_id)))
+                """, (new_msg.id, guild.id, BETA_TEST_CHANNELS[guild.id], bot_data.rule_message_id)))
             return
         bot_data.rule_message_id = str(new_msg.id)
         bot_data.save()

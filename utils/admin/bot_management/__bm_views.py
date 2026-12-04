@@ -6,10 +6,13 @@ import discord
 from utils.core_features.__branding import BRAND_FIELDS, brand_embed, resolve_branding
 from utils.core_features.__guild import DELEGABLE_MODULES, MODULES, guild_administrator, guild_config, legacy_realm_guild, module_available, module_selected
 from utils.database.__guild_models import GuildBranding, GuildRoleGrant
-from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD, LEVEL_FIELDS, PREFERENCES, ROUTES, CoreConfiguration
+from utils.database.core_configuration import (
+    BETA_TEST_CHANNELS, DELEGATED_MODULES, EXTRA_FIELDS, LEVEL_FIELDS, MRP_MODULES, PREFERENCES, ROLE_ROUTES, ROUTES,
+)
+from utils.database.core_profiles import CoreProfiles
 from utils.helpers.__logging_module import get_log
 from utils.profile.__community_card import (
-    ARTWORK, CARD_OPTIONS, FIELDS, card_settings, generate_community_card, normalize_setting,
+    ARTWORK, CARD_OPTIONS, DEFAULTS as CARD_DEFAULTS, FIELDS, card_settings, generate_community_card, normalize_setting, safe_role,
 )
 from utils.profile.__profile_service import refresh_member
 
@@ -47,9 +50,9 @@ class PanelButton(discord.ui.Button):
 
 class SettingModal(discord.ui.Modal):
     def __init__(self, panel, label, current):
-        super().__init__(title=label)
+        super().__init__(title=label[:45])
         self.panel = panel
-        self.value = discord.ui.TextInput(label=label, default=str(current or "")[:2048],
+        self.value = discord.ui.TextInput(label=label[:45], default=str(current if current is not None else "")[:2048],
                                           max_length=2048, required=False)
         self.add_item(self.value)
 
@@ -58,7 +61,7 @@ class SettingModal(discord.ui.Modal):
             return
         try:
             field = self.panel.field
-            normalizer = {
+            normalizer = normalize_general if field == "nickname" else {
                 "Branding": normalize_brand, "Community Profiles": normalize_setting,
             }.get(self.panel.section, normalize_general)
             value = normalizer(field, self.value.value)
@@ -69,11 +72,12 @@ class SettingModal(discord.ui.Modal):
 
 
 class CoreGuildConfigPanel(discord.ui.View):
-    sections = ("Overview", "General", "Branding", "Modules", "Channels")
+    sections = SECTIONS
 
     def __init__(self, interaction, repository, config, preferences, section, wizard, *,
-                 field=None, feature="", edit_message=None):
+                 field=None, feature="", edit_message=None, current=None):
         super().__init__(timeout=300)
+        self.guild = interaction.guild
         self.actor_id = interaction.user.id
         self.repo = repository
         self.config = config
@@ -82,62 +86,130 @@ class CoreGuildConfigPanel(discord.ui.View):
         self.wizard = wizard
         self.field = field
         self.feature = feature
+        self.value = current
+        self.channel = BETA_TEST_CHANNELS[config.guild_id]
         self.edit_message = edit_message or interaction.edit_original_response
+        available = {key: label for key, label in MODULES.items() if config.is_mrp or key not in MRP_MODULES}
+        channel_fields = {key: CHANNELS[key] for key in (*ROUTES, "blocked_channels")
+                          if config.is_mrp or key not in MRP_CHANNEL_FIELDS}
+        self.fields = {
+            "General": {key: GENERAL[key] for key in PREFERENCES | LEVEL_FIELDS | EXTRA_FIELDS},
+            "Branding": {**BRAND_FIELDS, "nickname": "Bot nickname (guild-wide)"},
+            "Modules": available,
+            "Permissions": {key: label for key, label in available.items() if key in DELEGATED_MODULES},
+            "Channels": channel_fields,
+            "Roles": ROLES,
+            "Community Profiles": CARD_OPTIONS,
+        }.get(section, {})
         self.add_item(PanelSelect(self, [(s, s) for s in self.sections], "Configuration section",
                                   self.navigate, selected=section))
-        options = {
-            "General": {key: GENERAL[key] for key in PREFERENCES | LEVEL_FIELDS},
-            "Branding": BRAND_FIELDS,
-            "Modules": MODULES,
-            "Channels": {key: CHANNELS[key] for key in ROUTES},
-        }.get(section, {})
-        self.field_label = options.get(field)
-        if options:
-            self.add_item(PanelSelect(self, options.items(), "Select a setting", self.select_field,
+        if self.fields:
+            self.add_item(PanelSelect(self, self.fields.items(), "Select a setting", self.select_field,
                                       row=1, selected=field))
         if section == "Branding":
-            self.add_item(PanelSelect(self, {"guild": "Guild defaults", "utility": "Utility", **MODULES}.items(),
-                                      "Branding scope", self.select_feature, row=2, selected=feature or "guild"))
+            choices = {"guild": "Guild defaults", "utility": "Utility", **available}
+            self.add_item(PanelSelect(self, choices.items(), "Branding scope", self.select_feature,
+                                      row=2, selected=feature or "guild"))
+            if field and field != "nickname":
+                self.add_item(PanelButton("Reset property", self.clear, row=3))
+            if feature:
+                self.add_item(PanelButton("Reset feature branding", self.confirm_reset, row=3))
         if section == "Modules" and field:
             self.add_item(PanelButton("Disable" if field in config.enabled_modules else "Enable", self.toggle, row=3))
         if section == "Channels" and field:
-            self.add_item(PanelButton("Use authorized test channel", self.assign, row=3))
-            self.add_item(PanelButton("Clear assignment", self.clear, row=3))
+            if field == "blocked_channels":
+                self.add_item(ChannelPicker(self))
+            elif field != "submission_forum_id":
+                self.add_item(PanelButton("Use authorized test channel", self.assign, row=3))
+            if field != "blocked_channels":
+                self.add_item(PanelButton("Clear assignment", self.clear, row=3))
+        if field and section in {"Roles", "Permissions"}:
+            self.add_item(RolePicker(self))
+        if section == "Community Profiles":
+            self.add_item(PanelButton("Preview community card", self.preview, row=3))
+            if field == "visible":
+                self.add_item(CommunityFieldsPicker(self))
+            elif field == "roles":
+                self.add_item(RolePicker(self))
         if config.setup_step < 6:
-            self.add_item(PanelButton("Finish setup" if config.setup_step == 5 else "Continue setup",
-                                      self.advance, style=discord.ButtonStyle.primary))
+            label = ("Finish setup" if config.setup_step == 5 else "Continue setup") if wizard else "Resume setup"
+            self.add_item(PanelButton(label, self.advance if wizard else self.resume, style=discord.ButtonStyle.primary))
+
+    def current(self):
+        if self.value is not None:
+            return self.value
+        return CARD_DEFAULTS.get(self.field) if self.section == "Community Profiles" else None
 
     def embed(self):
-        title = f"Guild configuration · {self.section}"
-        description = self.prefs.get("display_name") or "PortalBot Beta"
+        description = self.prefs.get("display_name") or self.guild.name
         if self.wizard and self.config.setup_step < 6:
             description = f"Setup step {self.config.setup_step + 1}/6 · {STAGES[self.config.setup_step]}"
-        embed = discord.Embed(title=title, description=description, color=discord.Color.blurple())
+        embed = discord.Embed(title=f"Guild configuration · {self.section}", description=description,
+                              color=discord.Color.blurple())
         if self.section in {"Overview", "Modules"}:
             selected = [label for key, label in MODULES.items() if key in self.config.enabled_modules]
-            embed.add_field(name="Enabled modules", value=", ".join(selected) or "None", inline=False)
+            embed.add_field(name="Selected modules", value=", ".join(selected) or "None", inline=False)
         if self.section == "Channels":
-            embed.add_field(name="Beta channel", value=f"<#{BETA_CHANNEL}>", inline=False)
-        if self.field_label:
-            embed.add_field(name="Selected setting", value=self.field_label, inline=False)
+            embed.add_field(name="Approved Beta publication channel", value=f"<#{self.channel}>", inline=False)
+            if self.field == "submission_forum_id":
+                embed.add_field(name="Build forum", value="Forum publication needs a separately approved Beta destination.")
+        if self.section == "Integrations":
+            embed.add_field(name="Minecraft", value="Manage connections and publications in `/configure minecraft`.", inline=False)
+            embed.add_field(name="External destinations", value="Core Beta outbound restrictions apply.", inline=False)
+        if self.field in self.fields:
+            value = self.current()
+            display = str(value) if value is not None else "Not configured"
+            embed.add_field(name=self.fields[self.field], value=discord.utils.escape_mentions(display[:1000]), inline=False)
         return embed
 
     async def interaction_check(self, interaction):
-        if (interaction.guild_id == BETA_GUILD and interaction.user.id == self.actor_id
+        if (interaction.guild_id == self.config.guild_id and interaction.user.id == self.actor_id
                 and interaction.user.guild_permissions.administrator):
             return True
         await interaction.response.send_message("Discord Administrator permission is required.", ephemeral=True)
         return False
 
-    async def redraw(self, interaction, section, *, field=None, feature=None, status=None):
-        config = await self.repo.guild(BETA_GUILD)
-        if not config:
-            await interaction.response.send_message("Guild configuration is unavailable.", ephemeral=True)
-            return
-        panel = CoreGuildConfigPanel(interaction, self.repo, config, await self.repo.preferences(BETA_GUILD),
-                                   section, self.wizard, field=field, feature=self.feature if feature is None else feature,
-                                   edit_message=self.edit_message)
-        await interaction.response.edit_message(content=status, embed=panel.embed(), view=panel)
+    async def load_value(self, section, field, feature, prefs):
+        guild_id = self.config.guild_id
+        if not field:
+            return None
+        if section == "Modules":
+            return field in self.config.enabled_modules
+        if section in {"General", "Branding"} and field == "nickname":
+            return prefs.get("nickname")
+        if section == "Branding":
+            return (await self.repo.branding(guild_id, feature, inherit=False)).get(field)
+        if section == "General":
+            if field in EXTRA_FIELDS:
+                index, key = EXTRA_FIELDS[field]
+                sections = json.loads(prefs.get("extra_info") or "[]")
+                return sections[index].get(key) if isinstance(sections, list) and len(sections) > index and isinstance(sections[index], dict) else None
+            return prefs.get((PREFERENCES | LEVEL_FIELDS)[field])
+        if section == "Channels":
+            if field == "blocked_channels":
+                return prefs.get(field) or "[]"
+            return (await self.repo.route_settings(guild_id, ROUTES[field])).get("channel_id")
+        if section == "Roles":
+            return (await self.repo.route_settings(guild_id, ROLE_ROUTES[field])).get("role_id")
+        if section == "Permissions":
+            return json.dumps(await self.repo.role_grants(guild_id, field))
+        if section == "Community Profiles":
+            return (await CoreProfiles(self.repo.database).card_settings(guild_id)).get(field)
+        return None
+
+    async def redraw(self, interaction, section, *, field=None, feature=None, status=None, wizard=None):
+        await interaction.response.defer()
+        guild_id = self.config.guild_id
+        config = await self.repo.guild(guild_id)
+        prefs = await self.repo.preferences(guild_id)
+        feature = self.feature if feature is None else feature
+        current = field in config.enabled_modules if section == "Modules" and field else (
+            await self.load_value(section, field, feature, prefs)
+        )
+        panel = CoreGuildConfigPanel(interaction, self.repo, config, prefs, section,
+                                     self.wizard if wizard is None else wizard, field=field,
+                                     feature=feature, edit_message=self.edit_message, current=current)
+        await interaction.edit_original_response(content=status, embed=panel.embed(), view=panel)
 
     async def navigate(self, interaction, section):
         await self.redraw(interaction, section)
@@ -146,54 +218,95 @@ class CoreGuildConfigPanel(discord.ui.View):
         await self.redraw(interaction, self.section, field=self.field, feature="" if feature == "guild" else feature)
 
     async def select_field(self, interaction, field):
-        if self.section in {"Modules", "Channels"}:
+        if self.section in {"Modules", "Channels", "Roles", "Permissions"} or (
+                self.section == "Community Profiles" and field in {"visible", "roles"}):
             await self.redraw(interaction, self.section, field=field)
             return
+        current = await self.load_value(self.section, field, self.feature, self.prefs)
         panel = CoreGuildConfigPanel(interaction, self.repo, self.config, self.prefs, self.section, self.wizard,
-                                    field=field, feature=self.feature, edit_message=self.edit_message)
-        if self.section == "Branding":
-            current = (await self.repo.branding(BETA_GUILD, self.feature)).get(field)
-            if field == "color" and current is not None:
-                current = f"#{current:06X}"
-            label = BRAND_FIELDS[field]
-        else:
-            current = self.prefs.get((PREFERENCES | LEVEL_FIELDS)[field])
-            if field == "enable_weekly_audit":
-                current = "true" if current else "false"
-            label = GENERAL[field]
-        await interaction.response.send_modal(SettingModal(panel, label, current))
+                                    field=field, feature=self.feature, edit_message=self.edit_message, current=current)
+        editable = panel.current()
+        if field in {"color", "accent"} and editable is not None:
+            editable = f"#{editable:06X}"
+        elif field == "enable_weekly_audit":
+            editable = "true" if editable else "false"
+        elif field == "inherit_branding":
+            editable = "yes" if editable else "no"
+        elif field == "ordering" and editable:
+            editable = ", ".join(json.loads(editable))
+        await interaction.response.send_modal(SettingModal(panel, panel.fields[field], editable))
         await self.edit_message(embed=panel.embed(), view=panel)
 
     async def save(self, interaction, value, *, category=None, field=None):
         field = field or self.field
         category = category or self.section.lower()
+        if field == "nickname":
+            category = "general"
         try:
-            changed = await self.repo.set_setting(
-                BETA_GUILD, self.actor_id, category, field, value, feature=self.feature,
-            )
+            if category == "permissions":
+                roles = json.loads(value)
+                self.validate_roles(roles)
+                changed = await self.repo.set_role_grants(self.config.guild_id, self.actor_id, field, roles)
+            else:
+                if category == "roles" and value is not None:
+                    self.validate_roles([value])
+                elif category == "community profiles" and field == "roles":
+                    self.validate_roles(json.loads(value), community=True)
+                elif field == "blocked_channels" and any(
+                        not valid_channel(self.guild, field, channel) for channel in json.loads(value)):
+                    raise ValueError("Choose text channels belonging to this guild.")
+                changed = await self.repo.set_setting(
+                    self.config.guild_id, self.actor_id, category, field, value, feature=self.feature,
+                )
         except (PermissionError, ValueError) as error:
             await interaction.response.send_message(str(error), ephemeral=True)
             return
-        section = self.section
-        if category == "setup" and self.wizard and value < 6:
-            section = WIZARD[value] if WIZARD[value] in self.sections else "Overview"
+        section = WIZARD[value] if category == "setup" and self.wizard and value < 6 else self.section
         await self.redraw(interaction, section, field=None if category == "setup" else field,
                           status="Saved." if changed else "No change.")
+
+    def validate_roles(self, identifiers, *, community=False):
+        for identifier in identifiers:
+            role = valid_role(self.guild, identifier)
+            if not role or role.permissions.administrator or (community and not safe_role(self.guild, role)):
+                raise ValueError("Choose eligible, assignable roles from this guild.")
 
     async def toggle(self, interaction):
         await self.save(interaction, self.field not in self.config.enabled_modules)
 
     async def assign(self, interaction):
-        if not valid_channel(interaction.guild, self.field, BETA_CHANNEL):
+        if not valid_channel(interaction.guild, self.field, self.channel):
             await interaction.response.send_message("The bot lacks access to the approved channel.", ephemeral=True)
             return
-        await self.save(interaction, BETA_CHANNEL)
+        await self.save(interaction, self.channel)
 
     async def clear(self, interaction):
         await self.save(interaction, None)
 
     async def advance(self, interaction):
         await self.save(interaction, self.config.setup_step + 1, category="setup", field="setup_step")
+
+    async def resume(self, interaction):
+        await self.redraw(interaction, WIZARD[self.config.setup_step], wizard=True)
+
+    async def preview(self, interaction):
+        from utils.profile.__profile_commands import show_display_card
+
+        if not self.config.module_enabled("profile"):
+            await interaction.response.send_message("Enable Community Profiles and finish setup to preview a card.", ephemeral=True)
+            return
+        await show_display_card(interaction, interaction.user, "Community", new_message=True)
+
+    async def confirm_reset(self, interaction):
+        view = discord.ui.View(timeout=60)
+        async def reset(confirm):
+            if not await self.interaction_check(confirm):
+                return
+            changed = await self.repo.reset_branding(self.config.guild_id, self.actor_id, self.feature)
+            await confirm.response.edit_message(content="Branding reset." if changed else "No override to reset.", view=None)
+
+        view.add_item(PanelButton("Confirm reset", reset))
+        await interaction.response.send_message("Reset this feature's branding overrides?", view=view, ephemeral=True)
 
 
 class ChannelPicker(discord.ui.ChannelSelect):
@@ -217,9 +330,12 @@ class RolePicker(discord.ui.RoleSelect):
         self.panel = panel
         community = panel.section == "Community Profiles"
         defaults = []
-        if community:
-            defaults = [role for role_id in json.loads(panel.current())
-                        if (role := panel.guild.get_role(int(role_id))) is not None]
+        if community or isinstance(panel, CoreGuildConfigPanel) and panel.section == "Permissions":
+            defaults = [role for role_id in json.loads(panel.current() or "[]")
+                        if (role := panel.guild.get_role(int(role_id))) is not None][:25]
+        elif isinstance(panel, CoreGuildConfigPanel) and panel.current():
+            role = panel.guild.get_role(int(panel.current()))
+            defaults = [role] if role else []
         super().__init__(
             row=2, placeholder="Select guild roles", min_values=0,
             max_values=25 if community or panel.section == "Permissions" else 1,

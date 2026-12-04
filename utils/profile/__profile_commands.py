@@ -16,7 +16,7 @@ from utils.core_features.__guild import (
 from utils.database.__database import PortalbotProfile
 from utils.helpers.__logging_module import get_log
 from utils.database.__profile_models import GuildProfile, MinecraftConflict, MinecraftHistory, ProfileMembership, utc_now
-from utils.database.core_configuration import BETA_GUILD, CoreConfiguration
+from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
 from utils.database.core_mrp import CoreMRP
 from utils.database.core_profiles import CoreProfiles
 
@@ -817,10 +817,13 @@ class ProfileCommands(commands.GroupCog, name="profile"):
         if (before.global_name, before.name) != (after.global_name, after.name) and not after.bot:
             core = getattr(self.bot, "core_database", None)
             if core:
-                guild = self.bot.get_guild(BETA_GUILD)
-                config = await CoreConfiguration(core).guild(BETA_GUILD) if guild and guild.get_member(after.id) else None
-                if config and config.module_enabled("profile"):
-                    await CoreProfiles(core).sync_display_name(after.id, after.global_name or after.name)
+                repository = CoreConfiguration(core)
+                for guild_id in BETA_TEST_CHANNELS:
+                    guild = self.bot.get_guild(guild_id)
+                    config = await repository.guild(guild_id) if guild and guild.get_member(after.id) else None
+                    if config and config.module_enabled("profile"):
+                        await CoreProfiles(core).sync_display_name(after.id, after.global_name or after.name)
+                        break
             else:
                 service.sync_global_name(after)
 

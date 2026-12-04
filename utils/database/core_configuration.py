@@ -10,7 +10,8 @@ BETA_GUILD = 448488274562908170
 BETA_CHANNEL = 1577426015578235073
 COASTAL_BETA_GUILD = 305767872410419211
 COASTAL_BETA_CHANNEL = 1578497285409480907
-BETA_MINECRAFT_CHANNELS = {BETA_GUILD: BETA_CHANNEL, COASTAL_BETA_GUILD: COASTAL_BETA_CHANNEL}
+BETA_TEST_CHANNELS = {BETA_GUILD: BETA_CHANNEL, COASTAL_BETA_GUILD: COASTAL_BETA_CHANNEL}
+BETA_MINECRAFT_CHANNELS = BETA_TEST_CHANNELS
 SYNTHETIC_ID_START = 2**62
 SYNTHETIC_GUILD_END = SYNTHETIC_ID_START + 2**61 - 1
 # The correction records the exact genuine owner after validating the protected policy.
@@ -33,12 +34,22 @@ PREFERENCES = {
     "timezone": "timezone", "nickname": "nickname", "enable_weekly_audit": "weekly_audit",
 }
 LEVEL_FIELDS = {"cooldown_time": "cooldown_seconds", "points_per_message": "points_per_message"}
+EXTRA_FIELDS = {
+    "other_info_1_title": (0, "title"), "other_info_1_text": (0, "text"),
+    "other_info_2_title": (1, "title"), "other_info_2_text": (1, "text"),
+}
+CARD_FIELDS = frozenset({"inherit_branding", "title", "accent", "background", "logo", "visible", "ordering", "roles"})
+ROLE_ROUTES = {"admin_role": "legacy_admin_review", "announce_role_id": "competition.local.announce"}
+DELEGATED_MODULES = frozenset({"profile", "daily_questions", "build", "rules", "levels", "moderation", "minecraft"})
 ROUTES = {
     "welcome_channel": "welcome", "rule_channel": "rules", "bannedlist_response_channel": "moderation",
     "daily_question_channel": "daily_questions.post", "question_suggest_channel": "daily_questions.suggestions",
     "realm_channel_response": "realm_response", "monthly_checkin_channel": "realm_directory.checkin",
     "audit_channel": "configuration.audit", "announce_channel_id": "competition.local.announce",
     "discussion_channel_id": "competition.local.discussion", "rules_channel_id": "competition.local.rules",
+    "submission_forum_id": "competition.local.submission_forum_id", "bot_spam_channel": "bot_spam",
+    "general_channel": "general", "mod_channel": "mod", "message_log": "message_log",
+    "member_log": "member_log", "server_log": "server_log",
 }
 BRANDING_FIELDS = frozenset({"author_name", "author_icon", "color", "thumbnail", "footer_text", "footer_icon", "banner"})
 
@@ -74,9 +85,13 @@ class CoreConfiguration:
     def __init__(self, database):
         self._database = database
 
+    @property
+    def database(self):
+        return self._database
+
     async def guild(self, guild_id):
         guild_id = snowflake(guild_id)
-        if guild_id not in BETA_MINECRAFT_CHANNELS:
+        if guild_id not in BETA_TEST_CHANNELS:
             return None
         records = await self._database.fetch(f"""
             SELECT p.guild_id,p.timezone,p.setup_step,p.nickname,m.module,m.enabled,
@@ -96,7 +111,7 @@ class CoreConfiguration:
 
     async def register_guild(self, guild_id):
         guild_id = snowflake(guild_id)
-        if guild_id != BETA_GUILD:
+        if guild_id not in BETA_TEST_CHANNELS:
             raise ValueError("Guild is outside the authorized Beta deployment")
 
         def operation(conn):
@@ -110,11 +125,11 @@ class CoreConfiguration:
 
     async def preferences(self, guild_id):
         guild_id = snowflake(guild_id)
-        if guild_id not in BETA_MINECRAFT_CHANNELS:
+        if guild_id not in BETA_TEST_CHANNELS:
             return {}
         records = await self._database.fetch("""
             SELECT p.display_name,p.description,p.invite_url,p.timezone,p.nickname,p.weekly_audit,
-                   p.setup_step,l.cooldown_seconds,l.points_per_message
+                   p.setup_step,p.extra_info,l.cooldown_seconds,l.points_per_message,l.blocked_channels
             FROM guild_preferences p LEFT JOIN level_settings l ON l.guild_id=p.guild_id
             WHERE p.guild_id=%s
             """, (guild_id,))
@@ -122,22 +137,31 @@ class CoreConfiguration:
 
     async def set_setting(self, guild_id, actor_id, category, field, value, *, feature=""):
         guild_id, actor_id = snowflake(guild_id), snowflake(actor_id)
-        coastal_minecraft = guild_id == COASTAL_BETA_GUILD and category == "modules" and field == "minecraft"
-        if (guild_id != BETA_GUILD and not coastal_minecraft) or actor_id >= SYNTHETIC_ID_START:
+        if guild_id not in BETA_TEST_CHANNELS or actor_id >= SYNTHETIC_ID_START:
             raise PermissionError("Only the authorized Beta guild can edit these settings.")
         table, key, scope_name, scope_value = "guild_preferences", None, None, None
         if category == "general":
             key = PREFERENCES.get(field)
             if field in LEVEL_FIELDS:
                 table, key = "level_settings", LEVEL_FIELDS[field]
+            elif field in EXTRA_FIELDS:
+                key = "extra_info"
         elif category == "branding" and feature in KNOWN_MODULES | {"", "utility"} and field in BRANDING_FIELDS:
             table, key, scope_name, scope_value = "guild_branding", field, "feature", feature
         elif category == "modules" and field in KNOWN_MODULES and isinstance(value, bool):
             table, key, scope_name, scope_value = "guild_modules", "enabled", "module", field
+        elif category == "channels" and field == "blocked_channels":
+            table, key = "level_settings", "blocked_channels"
         elif category == "channels" and field in ROUTES:
-            if value not in (None, BETA_CHANNEL):
+            if value not in (None, BETA_TEST_CHANNELS[guild_id]):
                 raise ValueError("Choose the authorized Beta test channel.")
             table, key, scope_name, scope_value = "guild_routes", "channel_id", "route", ROUTES[field]
+        elif category == "roles" and field in ROLE_ROUTES:
+            if value is not None:
+                value = snowflake(value)
+            table, key, scope_name, scope_value = "guild_routes", "role_id", "route", ROLE_ROUTES[field]
+        elif category == "community profiles" and field in CARD_FIELDS:
+            table, key = "community_card_settings", field
         elif category == "setup" and field == "setup_step" and isinstance(value, int) and 1 <= value <= 6:
             key = "setup_step"
         if key is None:
@@ -145,11 +169,7 @@ class CoreConfiguration:
 
         def operation(conn):
             parent = rows(conn, "SELECT setup_step FROM guild_preferences WHERE guild_id=%s FOR UPDATE", (guild_id,))
-            if not parent and coastal_minecraft:
-                rows(conn, "SELECT guild_id FROM guilds WHERE guild_id=%s FOR UPDATE", (guild_id,))
-                rows(conn, """INSERT IGNORE INTO guild_preferences(guild_id,timezone,setup_step)
-                          VALUES(%s,'America/Chicago',0)""", (guild_id,))
-            elif not parent:
+            if not parent:
                 raise ValueError("Guild configuration is unavailable.")
             if category == "setup" and parent[0]["setup_step"] + 1 != value:
                 raise ValueError("Setup changed. Reopen the panel.")
@@ -157,25 +177,35 @@ class CoreConfiguration:
             keys = (guild_id, scope_value) if scope_name else (guild_id,)
             found = rows(conn, f"SELECT {key} FROM {table} WHERE guild_id=%s{scope_sql} FOR UPDATE", keys)
             previous = found[0][key] if found else None
-            if previous == value:
+            current = value
+            if key == "extra_info":
+                sections = json.loads(previous or "[]")
+                sections = sections if isinstance(sections, list) else []
+                while len(sections) < 2:
+                    sections.append({})
+                index, property_name = EXTRA_FIELDS[field]
+                section = sections[index] if isinstance(sections[index], dict) else {}
+                sections[index] = section | {property_name: value}
+                current = json.dumps(sections, ensure_ascii=False)
+            if previous == current:
                 return False
             if found:
-                rows(conn, f"UPDATE {table} SET {key}=%s WHERE guild_id=%s{scope_sql}", (value, *keys))
+                rows(conn, f"UPDATE {table} SET {key}=%s WHERE guild_id=%s{scope_sql}", (current, *keys))
             elif scope_name:
-                rows(conn, f"INSERT INTO {table}(guild_id,{scope_name},{key}) VALUES(%s,%s,%s)", (*keys, value))
+                rows(conn, f"INSERT INTO {table}(guild_id,{scope_name},{key}) VALUES(%s,%s,%s)", (*keys, current))
             else:
-                rows(conn, f"INSERT INTO {table}(guild_id,{key}) VALUES(%s,%s)", (*keys, value))
+                rows(conn, f"INSERT INTO {table}(guild_id,{key}) VALUES(%s,%s)", (*keys, current))
             rows(conn, """INSERT INTO audit_events(guild_id,actor_id,category,action,target_key,
                 previous_value,current_value,occurred_at) VALUES (%s,%s,%s,%s,%s,%s,%s,UTC_TIMESTAMP(6))
                 """, (guild_id, actor_id, category, "configure", f"{feature}.{field}" if feature else field,
-                      json.dumps(previous), json.dumps(value)))
+                      json.dumps(previous), json.dumps(current)))
             return True
 
         return await self._database.transaction(operation)
 
-    async def branding(self, guild_id, feature):
+    async def branding(self, guild_id, feature, *, inherit=True):
         guild_id = snowflake(guild_id)
-        if guild_id != BETA_GUILD and (guild_id, feature) != (COASTAL_BETA_GUILD, "minecraft"):
+        if guild_id not in BETA_TEST_CHANNELS:
             return {}
         records = await self._database.fetch("""
             SELECT feature,author_name,author_icon,color,thumbnail,footer_text,footer_icon,banner
@@ -189,12 +219,74 @@ class CoreConfiguration:
 
     async def outbound_channel(self, guild_id, route):
         guild_id = snowflake(guild_id)
-        if guild_id != BETA_GUILD:
+        if guild_id not in BETA_TEST_CHANNELS:
             return None
         records = await self._database.fetch("""
             SELECT channel_id FROM guild_routes WHERE guild_id=%s AND route=%s
             """, (guild_id, route))
-        return BETA_CHANNEL if records and records[0]["channel_id"] == BETA_CHANNEL else None
+        channel = BETA_TEST_CHANNELS[guild_id]
+        return channel if records and records[0]["channel_id"] == channel else None
+
+    async def route_settings(self, guild_id, route):
+        guild_id = snowflake(guild_id)
+        if guild_id not in BETA_TEST_CHANNELS:
+            return {}
+        found = await self._database.fetch("""
+            SELECT channel_id,role_id FROM guild_routes WHERE guild_id=%s AND route=%s
+        """, (guild_id, route))
+        return found[0] if found else {}
+
+    async def role_grants(self, guild_id, module):
+        guild_id = snowflake(guild_id)
+        if guild_id not in BETA_TEST_CHANNELS or module not in DELEGATED_MODULES:
+            return []
+        records = await self._database.fetch("""
+            SELECT role_id FROM guild_role_grants WHERE guild_id=%s AND module=%s ORDER BY role_id
+        """, (guild_id, module))
+        return [record["role_id"] for record in records]
+
+    async def set_role_grants(self, guild_id, actor_id, module, role_ids):
+        guild_id, actor_id = snowflake(guild_id), snowflake(actor_id)
+        if guild_id not in BETA_TEST_CHANNELS or actor_id >= SYNTHETIC_ID_START or module not in DELEGATED_MODULES:
+            raise PermissionError("This guild cannot change these grants.")
+        role_ids = sorted({snowflake(role_id) for role_id in role_ids})
+
+        def operation(conn):
+            rows(conn, "SELECT guild_id FROM guild_preferences WHERE guild_id=%s FOR UPDATE", (guild_id,))
+            rows(conn, "INSERT IGNORE INTO guild_modules(guild_id,module,enabled) VALUES(%s,%s,0)",
+                 (guild_id, module))
+            found = rows(conn, """SELECT role_id FROM guild_role_grants
+                WHERE guild_id=%s AND module=%s ORDER BY role_id FOR UPDATE""", (guild_id, module))
+            previous = [record["role_id"] for record in found]
+            if previous == role_ids:
+                return False
+            rows(conn, "DELETE FROM guild_role_grants WHERE guild_id=%s AND module=%s", (guild_id, module))
+            for role_id in role_ids:
+                rows(conn, "INSERT INTO guild_role_grants(guild_id,module,role_id) VALUES(%s,%s,%s)",
+                     (guild_id, module, role_id))
+            rows(conn, """INSERT INTO audit_events(guild_id,actor_id,category,action,target_key,previous_value,current_value,occurred_at)
+                VALUES(%s,%s,'permissions','configure',%s,%s,%s,UTC_TIMESTAMP(6))""",
+                 (guild_id, actor_id, module, json.dumps(previous), json.dumps(role_ids)))
+            return True
+
+        return await self._database.transaction(operation)
+
+    async def reset_branding(self, guild_id, actor_id, feature):
+        guild_id, actor_id = snowflake(guild_id), snowflake(actor_id)
+        if guild_id not in BETA_TEST_CHANNELS or actor_id >= SYNTHETIC_ID_START or feature not in KNOWN_MODULES | {"utility"}:
+            raise PermissionError("This branding scope cannot be reset.")
+
+        def operation(conn):
+            previous = rows(conn, "SELECT * FROM guild_branding WHERE guild_id=%s AND feature=%s FOR UPDATE",
+                            (guild_id, feature))
+            if not previous:
+                return False
+            rows(conn, "DELETE FROM guild_branding WHERE guild_id=%s AND feature=%s", (guild_id, feature))
+            rows(conn, """INSERT INTO audit_events(guild_id,actor_id,category,action,target_key,previous_value,occurred_at)
+                VALUES(%s,%s,'branding','reset',%s,%s,UTC_TIMESTAMP(6))""", (guild_id, actor_id, feature, json.dumps(previous[0])))
+            return True
+
+        return await self._database.transaction(operation)
 
     async def permit_tier(self, discord_id):
         discord_id = snowflake(discord_id)
@@ -212,7 +304,7 @@ class CoreConfiguration:
 
     async def delegated_permission(self, guild_id, member_id, permission):
         guild_id, member_id = snowflake(guild_id), snowflake(member_id)
-        if guild_id != BETA_GUILD or member_id >= SYNTHETIC_ID_START:
+        if guild_id not in BETA_TEST_CHANNELS or member_id >= SYNTHETIC_ID_START:
             return False
         return bool(await self._database.fetch("""
             SELECT 1 AS granted FROM guild_member_permissions
@@ -221,7 +313,7 @@ class CoreConfiguration:
 
     async def delegated_role(self, guild_id, module, member_role_ids):
         guild_id = snowflake(guild_id)
-        if guild_id != BETA_GUILD and (guild_id, module) != (COASTAL_BETA_GUILD, "minecraft"):
+        if guild_id not in BETA_TEST_CHANNELS:
             return False
         roles = {snowflake(role_id) for role_id in member_role_ids}
         if not roles:

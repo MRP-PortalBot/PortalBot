@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import re
 
 from .core_beta import rows
-from .core_configuration import BETA_CHANNEL, BETA_GUILD, SYNTHETIC_ID_START, snowflake
+from .core_configuration import BETA_TEST_CHANNELS, SYNTHETIC_ID_START, snowflake
 
 MESSAGE_LINK = re.compile(r"https://discord\.com/channels/(\d+)/(\d+)/(\d+)\Z")
 
@@ -27,8 +27,8 @@ class CoreReminders:
     async def schedule(self, guild_id, user_id, interaction_id, link, due):
         guild_id, user_id, interaction_id = map(snowflake, (guild_id, user_id, interaction_id))
         target = MESSAGE_LINK.fullmatch(link)
-        if (guild_id != BETA_GUILD or user_id >= SYNTHETIC_ID_START or target is None
-                or tuple(map(int, target.groups()[:2])) != (BETA_GUILD, BETA_CHANNEL)):
+        if (guild_id not in BETA_TEST_CHANNELS or user_id >= SYNTHETIC_ID_START or target is None
+                or tuple(map(int, target.groups()[:2])) != (guild_id, BETA_TEST_CHANNELS[guild_id])):
             raise ValueError("Use a message from the approved Beta test channel")
         if due.tzinfo is None or due <= datetime.now(timezone.utc):
             raise ValueError("A future reminder time with a timezone is required")
@@ -54,14 +54,15 @@ class CoreReminders:
             found = rows(conn, self._owner_query(), (SYNTHETIC_ID_START,))
             if len(found) != 1:
                 return []
-            pending = rows(conn, """SELECT id,user_id,message_link FROM user_reminders
-                WHERE guild_id=%s AND state='pending' AND delivered_at IS NULL
+            targets = " OR ".join("(guild_id=%s AND message_link LIKE %s)" for _ in BETA_TEST_CHANNELS)
+            parameters = tuple(value for guild, channel in BETA_TEST_CHANNELS.items()
+                               for value in (guild, f"https://discord.com/channels/{guild}/{channel}/%"))
+            pending = rows(conn, f"""SELECT id,guild_id,user_id,message_link FROM user_reminders
+                WHERE state='pending' AND delivered_at IS NULL
                   AND due_at<=UTC_TIMESTAMP(6) AND user_id=%s
-                  AND delivery_key LIKE 'discord-interaction:%%'
-                  AND message_link LIKE %s
+                  AND delivery_key LIKE 'discord-interaction:%%' AND ({targets})
                 ORDER BY due_at,id LIMIT %s FOR UPDATE SKIP LOCKED""",
-                (BETA_GUILD, found[0]["discord_id"],
-                 f"https://discord.com/channels/{BETA_GUILD}/{BETA_CHANNEL}/%", limit))
+                (found[0]["discord_id"], *parameters, limit))
             for item in pending:
                 rows(conn, """UPDATE user_reminders SET state='claimed',
                     lease_until=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE WHERE id=%s""", (item["id"],))
@@ -69,7 +70,9 @@ class CoreReminders:
 
         return await self._database.transaction(operation)
 
-    async def finish(self, reminder_id, *, delivered):
+    async def finish(self, guild_id, reminder_id, *, delivered):
+        if guild_id not in BETA_TEST_CHANNELS:
+            return
         reminder_id = snowflake(reminder_id)
 
         def operation(conn):
@@ -78,9 +81,9 @@ class CoreReminders:
                 rows(conn, """UPDATE user_reminders SET state='delivered',
                     delivered_at=UTC_TIMESTAMP(6),lease_until=NULL
                     WHERE guild_id=%s AND id=%s AND state='claimed'""",
-                    (BETA_GUILD, reminder_id))
+                    (guild_id, reminder_id))
             else:
                 rows(conn, """UPDATE user_reminders SET state='needs_review',lease_until=NULL
-                    WHERE guild_id=%s AND id=%s AND state='claimed'""", (BETA_GUILD, reminder_id))
+                    WHERE guild_id=%s AND id=%s AND state='claimed'""", (guild_id, reminder_id))
 
         await self._database.transaction(operation)

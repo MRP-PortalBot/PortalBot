@@ -14,7 +14,7 @@ from utils.database.core_configuration import BETA_MINECRAFT_CHANNELS, CoreConfi
 from utils.database.core_minecraft import CoreMinecraft
 from .activity_credit import ActivityRows, credited_totals
 from .presence import prefer_presence
-from .admin import MinecraftAdminView, configure_module
+from .admin import MinecraftAdminView
 from .daily_timeline import UTC, aggregate, duration, fallback, render, window
 
 

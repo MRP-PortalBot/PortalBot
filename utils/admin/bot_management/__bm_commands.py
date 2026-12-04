@@ -7,7 +7,7 @@ from utils.core_features.__guild import MODULES, guild_administrator, guild_conf
 from utils.helpers.__logging_module import get_log
 from utils.database.__guild_models import GuildRoleGrant
 from .__bm_views import CoreGuildConfigPanel, GuildConfigPanel, WIZARD
-from utils.database.core_configuration import BETA_GUILD, COASTAL_BETA_GUILD, CoreConfiguration
+from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
 from utils.admin.bot_management.__bm_logic import (
     fetch_admins_by_level,
 )
@@ -240,12 +240,7 @@ class ConfigCommands(app_commands.Group):
     @app_commands.command(name="guild", description="Edit guild bot configuration.")
     @app_commands.guild_only()
     async def guild(self, interaction: discord.Interaction):
-        if interaction.guild_id == COASTAL_BETA_GUILD and getattr(interaction.client, "core_database", None):
-            from utils.minecraft.commands import configure_module
-
-            await configure_module(interaction)
-        else:
-            await self.open_panel(interaction)
+        await self.open_panel(interaction)
 
     @app_commands.command(name="minecraft", description="Manage Minecraft configuration in Beta.")
     @app_commands.guild_only()
@@ -262,7 +257,7 @@ class ConfigCommands(app_commands.Group):
     async def open_panel(self, interaction, *, wizard=False):
         core = getattr(interaction.client, "core_database", None)
         if core:
-            if interaction.guild_id != BETA_GUILD or not interaction.user.guild_permissions.administrator:
+            if interaction.guild_id not in BETA_TEST_CHANNELS or not interaction.user.guild_permissions.administrator:
                 await interaction.response.send_message("Discord Administrator permission is required in the Beta guild.", ephemeral=True)
                 return
             await interaction.response.defer(ephemeral=True)
@@ -301,13 +296,9 @@ async def setup(bot: discord.Client):
     if getattr(bot, "core_database", None):
         from utils.minecraft.commands import MinecraftCommands
 
-        guild = discord.Object(id=BETA_GUILD)
-        bot.tree.add_command(ConfigCommands(), guild=guild)
-        bot.tree.add_command(MinecraftCommands(), guild=guild)
-        coastal = discord.Object(id=COASTAL_BETA_GUILD)
-        config = ConfigCommands()
-        config.remove_command("setup")
-        bot.tree.add_command(config, guild=coastal)
-        bot.tree.add_command(MinecraftCommands(), guild=coastal)
+        for guild_id in BETA_TEST_CHANNELS:
+            guild = discord.Object(id=guild_id)
+            bot.tree.add_command(ConfigCommands(), guild=guild)
+            bot.tree.add_command(MinecraftCommands(), guild=guild)
     else:
         bot.tree.add_command(ConfigCommands())

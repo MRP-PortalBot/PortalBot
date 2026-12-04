@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from .core_beta import rows
-from .core_configuration import BETA_GUILD, snowflake
+from .core_configuration import BETA_TEST_CHANNELS, snowflake
 
 
 @dataclass(frozen=True)
@@ -21,7 +21,7 @@ class CoreRules:
     @staticmethod
     def _guild(guild_id):
         guild_id = snowflake(guild_id)
-        if guild_id != BETA_GUILD:
+        if guild_id not in BETA_TEST_CHANNELS:
             raise ValueError("Rules are outside the authorized Beta guild")
         return guild_id
 

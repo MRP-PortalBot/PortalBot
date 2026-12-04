@@ -8,7 +8,7 @@ from utils.helpers.__logging_module import get_log
 from utils.core_features.__constants import ConsoleColors
 from utils.admin.bot_management.__bm_logic import initialize_db
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
-from utils.database.core_configuration import BETA_GUILD, BETA_MINECRAFT_CHANNELS
+from utils.database.core_configuration import BETA_GUILD, BETA_TEST_CHANNELS
 
 _log = get_log(__name__)
 BETA_GITHUB_LOG_CHANNEL = 791795341153927181
@@ -30,7 +30,7 @@ class BotManagementBootstrap(commands.Cog):
             git_version = await self._git_version()
             self._print_banner(now, git_version, database_source="Core Beta")
             await self._notify_beta_ready(git_version)
-            await self._register_minecraft_commands()
+            await self._sync_beta_commands()
             _log.info("Core Beta bootstrap complete.")
             return
 
@@ -49,23 +49,27 @@ class BotManagementBootstrap(commands.Cog):
 
         _log.info("Bootstrap complete.")
 
-    async def _register_minecraft_commands(self):
-        # Upsert the two changed groups. Guild command registration is additive.
-        for guild_id in BETA_MINECRAFT_CHANNELS:
+    async def _sync_beta_commands(self):
+        synced = set()
+        for guild_id in BETA_TEST_CHANNELS:
             guild = discord.Object(id=guild_id)
             if self.bot.get_guild(guild_id) is None:
                 continue
-            names = ("configure", "minecraft", "mrp") if guild_id == BETA_GUILD else ("configure", "minecraft")
-            for name in names:
-                command = self.bot.tree.get_command(name, guild=guild)
-                if command is None:
-                    continue
-                try:
-                    await self.bot.http.upsert_guild_command(
-                        self.bot.application_id, guild_id, payload=command.to_dict(self.bot.tree),
-                    )
-                except discord.HTTPException as error:
-                    _log.warning("Beta %s command registration failed (HTTP %s)", name, error.status)
+            try:
+                self.bot.tree.copy_global_to(guild=guild)
+                await self.bot.tree.sync(guild=guild)
+                synced.add(guild_id)
+            except (discord.HTTPException, discord.app_commands.AppCommandError) as error:
+                _log.warning("Beta command sync failed for guild %s (%s)", guild_id, type(error).__name__)
+        if synced != BETA_TEST_CHANNELS.keys():
+            return
+        try:
+            for command in await self.bot.tree.fetch_commands():
+                if command.name == "configure" and any(option.name == "server" for option in command.options):
+                    await command.delete()
+                    _log.info("Retired global /configure server registration removed from Beta.")
+        except discord.HTTPException as error:
+            _log.warning("Retired global Beta command cleanup failed (HTTP %s)", error.status)
 
     async def _git_version(self) -> str:
         try:

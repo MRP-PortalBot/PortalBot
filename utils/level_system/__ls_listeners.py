@@ -8,7 +8,7 @@ import random
 import datetime
 
 from utils.database import __database as database
-from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD
+from utils.database.core_configuration import BETA_TEST_CHANNELS
 from utils.database.core_levels import CoreLevels
 from utils.helpers.__logging_module import get_log
 from utils.core_features.__common import calculate_level
@@ -26,13 +26,13 @@ class LevelSystemListener(commands.Cog):
     async def on_message(self, message: discord.Message):
         core = getattr(self.bot, "core_database", None)
         if core:
-            if not isinstance(message.author, discord.Member) or message.author.bot or message.guild.id != BETA_GUILD:
+            if not isinstance(message.author, discord.Member) or message.author.bot or message.guild.id not in BETA_TEST_CHANNELS:
                 return
             new_level = await CoreLevels(core).award_message_xp(
                 message.guild.id, message.author.id, message.channel.id,
                 message.author.display_name, message.author.nick,
             )
-            if new_level is not None and message.channel.id == BETA_CHANNEL:
+            if new_level is not None and message.channel.id == BETA_TEST_CHANNELS[message.guild.id]:
                 await message.channel.send(
                     f"🎉 {message.author.mention} reached **Level {new_level}**!",
                     allowed_mentions=discord.AllowedMentions.none(),

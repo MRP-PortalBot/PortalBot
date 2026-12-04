@@ -12,7 +12,7 @@ from discord.ext import tasks, commands
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
 from utils.helpers.__logging_module import get_log
 from utils.core_features.__branding import apply_branding
-from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD, CoreConfiguration
+from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
 from utils.database.core_questions import CoreQuestions
 from .__dq_views import QuestionVoteView, create_question_embed
 from .__dq_logic import (
@@ -42,7 +42,8 @@ class DailyQuestionPoster(commands.Cog):
         try:
             core = getattr(self.bot, "core_database", None)
             if core:
-                await self.post_core_question(core)
+                for guild_id in BETA_TEST_CHANNELS:
+                    await self.post_core_question(core, guild_id)
                 return
             now_cst = datetime.now(pytz.timezone("America/Chicago"))
             hour = now_cst.hour
@@ -63,30 +64,30 @@ class DailyQuestionPoster(commands.Cog):
         except Exception as e:
             _log.error(f"Error in post_question task: {e}", exc_info=True)
 
-    async def post_core_question(self, core):
+    async def post_core_question(self, core, guild_id):
         settings = CoreConfiguration(core)
-        config = await settings.guild(BETA_GUILD)
+        config = await settings.guild(guild_id)
         if not config or not config.module_enabled("daily_questions"):
             return
-        guild = self.bot.get_guild(BETA_GUILD)
-        channel = guild.get_channel(BETA_CHANNEL) if guild else None
+        guild = self.bot.get_guild(guild_id)
+        channel = guild.get_channel(BETA_TEST_CHANNELS[guild_id]) if guild else None
         if not isinstance(channel, discord.TextChannel):
             return
         now = datetime.now(ZoneInfo(config.timezone))
         repository = CoreQuestions(core)
-        scheduled = await repository.post_time() or timedelta(hours=10)
+        scheduled = await repository.post_time(guild_id) or timedelta(hours=10)
         minutes = timedelta(hours=now.hour, minutes=now.minute)
         if not scheduled <= minutes < scheduled + timedelta(hours=1):
             return
-        question = await repository.claim_post(now.date(), now.astimezone(timezone.utc).replace(tzinfo=None))
+        question = await repository.claim_post(guild_id, now.date(), now.astimezone(timezone.utc).replace(tzinfo=None))
         if not question:
             return
         embed = create_question_embed(SimpleNamespace(question=question["body"][:3900],
                                                      display_order=question["display_order"] or question["id"]))
-        embed = apply_branding(embed, await settings.branding(BETA_GUILD, "daily_questions"), keep_footer=True)
+        embed = apply_branding(embed, await settings.branding(guild_id, "daily_questions"), keep_footer=True)
         view = QuestionVoteView(self.bot, include_suggest=False)
         posted = await channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
-        await repository.confirm_post(now.date(), question["id"], posted.id)
+        await repository.confirm_post(guild_id, now.date(), question["id"], posted.id)
 
     async def _post_daily_question_until_success(self, today) -> bool:
         while datetime.now(pytz.timezone("America/Chicago")).hour == 10:

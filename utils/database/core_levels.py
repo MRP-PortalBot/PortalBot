@@ -6,7 +6,7 @@ from random import randint
 
 from utils.core_features.__common import calculate_level
 from .core_beta import rows
-from .core_configuration import BETA_GUILD, SYNTHETIC_ID_START, snowflake
+from .core_configuration import BETA_TEST_CHANNELS, SYNTHETIC_ID_START, snowflake
 from .core_profiles import CoreProfiles
 
 
@@ -15,16 +15,17 @@ class CoreLevels:
         self._database = database
 
     async def leaderboard(self, guild_id):
-        if snowflake(guild_id) != BETA_GUILD:
+        guild_id = snowflake(guild_id)
+        if guild_id not in BETA_TEST_CHANNELS:
             return []
         return await self._database.fetch("""
             SELECT discord_id,display_name,xp,level FROM level_scores
             WHERE guild_id=%s AND discord_id<%s ORDER BY xp DESC,discord_id
-            """, (BETA_GUILD, SYNTHETIC_ID_START))
+            """, (guild_id, SYNTHETIC_ID_START))
 
     async def award_message_xp(self, guild_id, member_id, channel_id, display_name, nickname):
         guild_id, member_id, channel_id = map(snowflake, (guild_id, member_id, channel_id))
-        if guild_id != BETA_GUILD or member_id >= SYNTHETIC_ID_START:
+        if guild_id not in BETA_TEST_CHANNELS or member_id >= SYNTHETIC_ID_START:
             return None
 
         def operation(conn):

@@ -5,7 +5,7 @@ from discord import app_commands
 from discord.utils import maybe_coroutine
 
 from utils.core_features.__branding import apply_branding, brand_embed
-from utils.database.core_configuration import BETA_GUILD, CoreConfiguration
+from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
 from utils.core_features.__guild import (
     COMMAND_MODULES, discord_administrator, feature_staff, guild_administrator,
     legacy_realm_guild, module_enabled, platform_administrator,
@@ -20,7 +20,7 @@ async def command_available(interaction, command):
     name = command.qualified_name
     core = getattr(interaction.client, "core_database", None)
     if core:
-        if interaction.guild_id != BETA_GUILD:
+        if interaction.guild_id not in BETA_TEST_CHANNELS:
             return False
         repository = CoreConfiguration(core)
         if root.name == "mrp":

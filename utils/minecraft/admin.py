@@ -2,7 +2,7 @@
 
 import discord
 
-from utils.database.core_configuration import BETA_MINECRAFT_CHANNELS, CoreConfiguration
+from utils.database.core_configuration import BETA_MINECRAFT_CHANNELS
 from utils.database.core_minecraft import CoreMinecraft
 from .bedrock.errors import RealmsError
 
@@ -26,31 +26,6 @@ class ScopedAdminView(discord.ui.View):
             return True
         await interaction.response.send_message("Discord Administrator permission is required.", ephemeral=True)
         return False
-
-
-class CoastalModuleView(ScopedAdminView):
-    @discord.ui.button(label="Toggle Minecraft")
-    async def toggle(self, interaction, button):
-        await interaction.response.defer(ephemeral=True)
-        config = CoreConfiguration(interaction.client.core_database)
-        guild = await config.guild(self.guild_id)
-        enabled = guild is None or "minecraft" not in guild.enabled_modules
-        await config.set_setting(self.guild_id, self.actor, "modules", "minecraft", enabled)
-        button.label = "Disable Minecraft" if enabled else "Enable Minecraft"
-        await interaction.edit_original_response(content=f'Minecraft is {"enabled" if enabled else "disabled"}.', view=self)
-
-
-async def configure_module(interaction):
-    if not is_admin(interaction):
-        await interaction.response.send_message("Discord Administrator permission is required.", ephemeral=True)
-        return
-    await interaction.response.defer(ephemeral=True)
-    config = await CoreConfiguration(interaction.client.core_database).guild(interaction.guild_id)
-    enabled = bool(config and config.module_enabled("minecraft"))
-    view = CoastalModuleView(interaction)
-    view.toggle.label = "Disable Minecraft" if enabled else "Enable Minecraft"
-    await interaction.edit_original_response(content=f'Minecraft is {"enabled" if enabled else "disabled"}.',
-                                            view=view)
 
 
 class AdminForm(discord.ui.Modal):

@@ -1,10 +1,10 @@
 # Phase 5 — Minecraft integration
 
-PortalBot Beta accepts Minecraft interactions from the PortalBot Beta test guild and Coastal Craft. Each guild uses its own connections, accounts, seasons, data and testing destination. Coastal Craft publications are restricted to #portalbot-beta-testing (1578497285409480907). The original Beta routes are retained. /mrp remains in its existing guild.
+Both the PortalBot Beta test guild and Coastal Craft use the normal Beta command tree and guild module settings. Each guild uses its own connections, accounts, seasons, data and testing destination. Coastal Craft publications are restricted to #portalbot-beta-testing (1578497285409480907). The original Beta routes are retained. /mrp remains in its existing guild.
 
 ## Owner testing
 
-1. In Coastal Craft, open /configure guild and enable Minecraft. /configure minecraft shows Season 10 and both migrated Realm connections. The current-season leaderboard reads the combined history. Choose one Realm in the connection field to inspect it separately.
+1. In Coastal Craft, open /configure setup to finish the standard setup and /configure guild → Modules to enable Community Profiles if desired. The existing Minecraft setting is preserved. /configure minecraft shows Season 10 and both migrated Realm connections. The current-season leaderboard reads the combined history. Choose one Realm in the connection field to inspect it separately.
 2. Open /configure minecraft → Authorize account. Enter the expected Xbox gamertag for a Beta test account with access to the intended Realm. Complete the Microsoft device-code login from the private Discord response. Enter an existing account reference in the form when reauthorizing. Keep the device code private.
 3. Open Accounts for the account reference, then use Discover Realms and select a Realm. A Realm listed in the original history reuses the same connection ID and season links. Set the default connection if there are several. Disconnect and revoke stop collection while preserving history.
 4. Use /minecraft refresh and inspect status and players. Grant staff access only to appropriate members. Verify the module and permission checks with a regular member.
@@ -23,4 +23,8 @@ PortalBot Beta accepts Minecraft interactions from the PortalBot Beta test guild
 
 ## Verification boundaries
 
-Live Microsoft/Xbox authorization, upstream Stories capabilities, Discord permissions and interactive testing are owner-led. The current Beta profile allowlist is unchanged. Gamertag resolution for old unlinked historical entries is limited by the migrated source data. See the deployment run and Apollo startup status in the closeout report.
+Live Microsoft/Xbox authorization, upstream Stories capabilities, Discord permissions and interactive testing are owner-led. Coastal Craft profile access follows the guild's setup and Profiles module setting. Gamertag resolution for old unlinked historical entries is limited by the migrated source data. See the deployment run and Apollo startup status in the closeout report.
+
+## Beta command synchronization
+
+The Beta startup sync registers the current application commands in both approved guilds and removes the retired global /configure registration if it still includes server. If a client caches old commands, reload Discord. An authorized Beta operator can rerun the guild sync with the existing sync prefix command and the guild ID in its approved test channel.

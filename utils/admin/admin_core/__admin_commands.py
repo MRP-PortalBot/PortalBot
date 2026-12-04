@@ -7,7 +7,7 @@ from typing import Union, Literal
 from utils.helpers.__checks import has_admin_level
 from utils.core_features.__constants import EmbedColors
 from utils.helpers.__logging_module import get_log
-from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD, COASTAL_BETA_GUILD
+from utils.database.core_configuration import BETA_TEST_CHANNELS
 
 _log = get_log(__name__)
 
@@ -25,10 +25,11 @@ class AdminCommands(commands.Cog):
     ):
         try:
             if getattr(self.bot, "core_database", None):
-                if (ctx.guild is None or (ctx.guild.id, ctx.channel.id) != (BETA_GUILD, BETA_CHANNEL)
-                        or not isinstance(action, discord.Guild) or action.id not in {BETA_GUILD, COASTAL_BETA_GUILD}):
+                if (ctx.guild is None or BETA_TEST_CHANNELS.get(ctx.guild.id) != ctx.channel.id
+                        or not isinstance(action, discord.Guild) or action.id not in BETA_TEST_CHANNELS):
                     return
-                await self.bot.tree.sync(guild=discord.Object(action.id))
+                self.bot.tree.copy_global_to(guild=action)
+                await self.bot.tree.sync(guild=action)
                 await ctx.send("Beta guild commands synchronized.", allowed_mentions=discord.AllowedMentions.none())
                 return
             if isinstance(action, discord.Guild):
@@ -39,7 +40,8 @@ class AdminCommands(commands.Cog):
                 )
                 message = await ctx.send(embed=embed)
 
-                await self.bot.tree.sync(guild=discord.Object(action.id))
+                self.bot.tree.copy_global_to(guild=action)
+                await self.bot.tree.sync(guild=action)
 
                 embed.color = discord.Color.green()
                 embed.description = (

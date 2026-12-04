@@ -2,7 +2,7 @@ from utils.core_features.__guild import guild_config, guild_member, module_enabl
 # utils/MRP_Cogs/daily_questions/dq_views.py
 
 import discord
-from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD, CoreConfiguration
+from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
 from utils.database.core_questions import CoreQuestions
 from discord import ui
 from datetime import datetime
@@ -163,7 +163,7 @@ class QuestionVoteView(discord.ui.View):
         if guild_member(interaction.guild, interaction.user):
             core = getattr(self.bot, "core_database", None)
             if core:
-                if (interaction.guild_id, interaction.channel_id) == (BETA_GUILD, BETA_CHANNEL):
+                if BETA_TEST_CHANNELS.get(interaction.guild_id) == interaction.channel_id:
                     config = await CoreConfiguration(core).guild(interaction.guild_id)
                     if config and config.module_enabled("daily_questions"):
                         return True

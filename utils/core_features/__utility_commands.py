@@ -14,7 +14,7 @@ from utils.helpers.__checks import has_admin_level
 from utils.helpers.__logging_module import get_log
 from utils.database import __database as database
 from utils.database.core_reminders import CoreReminders
-from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD, CoreConfiguration
+from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
 
 from .__utility_logic import build_utility_embed, run_reminder_loop
 
@@ -51,7 +51,7 @@ class UtilityCommands(app_commands.Group):
                                 delivered = True
                     except discord.HTTPException:
                         _log.warning("A Core Beta reminder could not be delivered.")
-                    await reminders.finish(reminder["id"], delivered=delivered)
+                    await reminders.finish(reminder["guild_id"], reminder["id"], delivered=delivered)
             except Exception:
                 _log.warning("The Core Beta reminder cycle failed.")
             return
@@ -170,7 +170,7 @@ class UtilityCommands(app_commands.Group):
     @app_commands.guild_only()
     @has_admin_level(3)
     async def post(self, interaction: discord.Interaction):
-        if getattr(self.bot, "core_database", None) and interaction.guild_id != BETA_GUILD:
+        if getattr(self.bot, "core_database", None) and interaction.guild_id not in BETA_TEST_CHANNELS:
             await interaction.response.send_message("Posting is unavailable in this server.", ephemeral=True)
             return
         panel = PostEditor(interaction)
@@ -185,7 +185,7 @@ class PostEditor(discord.ui.View):
         self.channel_id = interaction.channel_id
         self.core = getattr(interaction.client, "core_database", None)
         if self.core:
-            self.channel_id = BETA_CHANNEL
+            self.channel_id = BETA_TEST_CHANNELS.get(self.guild_id)
         self.title = ""
         self.body = ""
         self.fields = ""
@@ -199,7 +199,7 @@ class PostEditor(discord.ui.View):
         if (interaction.guild_id == self.guild_id and interaction.user.id == self.actor_id
                 and not self.publishing and not self.published):
             if self.core:
-                if self.guild_id == BETA_GUILD and await CoreConfiguration(self.core).permit_tier(self.actor_id) >= 3:
+                if self.guild_id in BETA_TEST_CHANNELS and await CoreConfiguration(self.core).permit_tier(self.actor_id) >= 3:
                     return True
             elif platform_administrator(self.actor_id):
                 return True
@@ -207,7 +207,7 @@ class PostEditor(discord.ui.View):
         return False
 
     def destination(self, interaction):
-        if self.core and (interaction.guild_id, self.channel_id) != (BETA_GUILD, BETA_CHANNEL):
+        if self.core and (self.channel_id is None or BETA_TEST_CHANNELS.get(interaction.guild_id) != self.channel_id):
             return None
         channel = interaction.guild.get_channel_or_thread(self.channel_id)
         if not isinstance(channel, (discord.TextChannel, discord.Thread)) or interaction.guild.me is None:
@@ -236,7 +236,7 @@ class PostEditor(discord.ui.View):
     @discord.ui.select(cls=discord.ui.ChannelSelect, channel_types=[discord.ChannelType.text, discord.ChannelType.news],
                        placeholder="Posting destination")
     async def channel(self, interaction, select):
-        if self.core and select.values[0].id != BETA_CHANNEL:
+        if self.core and select.values[0].id != BETA_TEST_CHANNELS.get(self.guild_id):
             await interaction.response.send_message("Choose the authorized Beta channel.", ephemeral=True)
             return
         self.channel_id = select.values[0].id
