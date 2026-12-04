@@ -216,7 +216,7 @@ class LeaderboardPages(discord.ui.View):
 
 
 class LeaderboardScope(discord.ui.Modal, title="Select leaderboard scope"):
-    scope = discord.ui.TextInput(label="current / historical / lifetime / month / week", max_length=12)
+    scope = discord.ui.TextInput(label="current, historical, lifetime, month, week", max_length=12)
     season = discord.ui.TextInput(label="Season number (historical)", required=False, max_length=10)
 
     def __init__(self, leaderboard):

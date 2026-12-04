@@ -55,7 +55,8 @@ class BotManagementBootstrap(commands.Cog):
             guild = discord.Object(id=guild_id)
             if self.bot.get_guild(guild_id) is None:
                 continue
-            for name in ("configure", "minecraft"):
+            names = ("configure", "minecraft", "mrp") if guild_id == BETA_GUILD else ("configure", "minecraft")
+            for name in names:
                 command = self.bot.tree.get_command(name, guild=guild)
                 if command is None:
                     continue

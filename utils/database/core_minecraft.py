@@ -379,6 +379,24 @@ class CoreMinecraft:
         return str(records[0]["xuid"]) if records else None
 
 
+    async def set_staff_role(self, actor, role_id, grant):
+        args = (self.guild_id, snowflake(role_id))
+
+        def operation(conn):
+            if grant:
+                rows(conn, """
+                    INSERT IGNORE INTO guild_role_grants(guild_id,module,role_id)
+                    VALUES(%s,'minecraft',%s)
+                """, args)
+            else:
+                rows(conn, """
+                    DELETE FROM guild_role_grants WHERE guild_id=%s AND module='minecraft' AND role_id=%s
+                """, args)
+            audit_minecraft(conn, self.guild_id, actor, "grant_staff" if grant else "revoke_staff", str(role_id))
+
+        await self.database.transaction(operation)
+
+
 def audit_minecraft(conn, guild_id, actor, action, target):
     rows(conn, """
         INSERT INTO audit_events(guild_id,actor_id,category,action,target_key,occurred_at)

@@ -57,7 +57,7 @@ class MinecraftPublications:
                     await self.update(guild_id)
                 except Exception as error:
                     log.warning("Minecraft cycle skipped in authorized guild (%s)", type(error).__name__)
-            await asyncio.sleep(max(1, 300 - (time.monotonic() - began)))
+            await asyncio.sleep(max(1, min(300 - (time.monotonic() - began), 300 - time.time() % 300)))
 
     async def channel(self, guild_id):
         channel_id = BETA_MINECRAFT_CHANNELS[guild_id]
@@ -94,12 +94,6 @@ class MinecraftPublications:
             repo = CoreMinecraft(self.bot.core_database, guild_id)
             configuration = CoreConfiguration(repo.database)
             prefs = await configuration.preferences(guild_id)
-            try:
-                zone = ZoneInfo(prefs.get("timezone") or "America/Chicago")
-            except (ValueError, ZoneInfoNotFoundError):
-                zone = UTC
-            now = datetime.now(zone)
-            today = now.date()
             connections = {row["id"]: row for row in await repo.connections()}
             season = await repo.season()
             branding = await configuration.branding(guild_id, "minecraft")
@@ -108,8 +102,15 @@ class MinecraftPublications:
                 if not settings.get("enabled"):
                     continue
                 selected = connections.get(identifier)
+                try:
+                    zone = ZoneInfo(settings.get("timezone") or prefs.get("timezone") or "America/Chicago")
+                except (ValueError, ZoneInfoNotFoundError):
+                    zone = UTC
+                now = datetime.now(zone)
+                today = now.date()
                 key = f"{kind}:{identifier or 'community'}"
-                tick = (today, now.hour) if kind in {"timeline", "story"} else None
+                after_daily_time = now.strftime("%H:%M") >= settings.get("time", "00:05")
+                tick = (today, now.hour, after_daily_time) if kind in {"timeline", "story"} else None
                 if tick and not force and self.last.get((guild_id, key)) == tick:
                     continue
                 title = settings.get("title") or branding.get("author_name") or channel.guild.name
@@ -140,9 +141,8 @@ class MinecraftPublications:
                             embed.set_thumbnail(url=branding["thumbnail"])
                         await self.deliver(repo, channel, kind, key, identifier, embed=embed, view=PanelControls())
                     elif kind == "timeline":
-                        clock_time = now.strftime("%H:%M")
                         days = [today]
-                        if clock_time >= settings.get("time", "00:05"):
+                        if after_daily_time:
                             days.insert(0, today - timedelta(days=1))
                         for day in days:
                             start, end = window(day, zone)

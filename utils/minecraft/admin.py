@@ -190,7 +190,7 @@ class MinecraftAdminView(ScopedAdminView):
             raise ValueError("Use yes or no")
         defaults = {"time": "00:05", "scope": "current", "minimum": 0, "season_name": True,
                     "summary": True, "screenshots": True, "categories": [], "profile": False,
-                    "background": "#101a25", "accent": "#f6b46d", "gallery": False, "mentions": False}
+                    "background": "#101a25", "accent": "#f6b46d", "gallery": False, "mentions": False, "timezone": ""}
         config = json.loads(options) if options else {}
         if not isinstance(config, dict) or set(config) - set(defaults):
             raise ValueError("Unsupported publication option")
@@ -210,6 +210,10 @@ class MinecraftAdminView(ScopedAdminView):
         if any(not isinstance(settings[key], str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", settings[key])
                for key in ("background", "accent")):
             raise ValueError("Use #RRGGBB background and accent colors")
+        from pytz import all_timezones_set
+        if not isinstance(settings["timezone"], str) or (
+                settings["timezone"] and settings["timezone"] not in all_timezones_set):
+            raise ValueError("Choose an IANA timezone, such as America/Chicago")
         settings["time"] = time.fromisoformat(settings["time"]).strftime("%H:%M")
         previous = await self.repo.publication_configs()
         identifier = int(connection) if connection else None
@@ -249,6 +253,22 @@ class MinecraftAdminView(ScopedAdminView):
         )
         await self.repo.audit(self.actor, "import_story_history", str(connection))
         await interaction.edit_original_response(content=f"Reviewed {count} Stories for archival. Discord history was left untouched.")
+
+
+    @discord.ui.button(label="Realm staff", row=1)
+    async def staff(self, interaction, button):
+        await interaction.response.send_modal(AdminForm(self, "Delegate Realm operations", [
+            ("Discord role ID", True, None), ("grant or revoke", True, None),
+        ], self.set_staff))
+
+    async def set_staff(self, interaction, role_id, action):
+        if action not in {"grant", "revoke"}:
+            raise ValueError("Enter grant or revoke")
+        role = interaction.guild.get_role(int(role_id))
+        if role is None or role.is_default() or role.managed or (action == "grant" and role.permissions.administrator):
+            raise ValueError("Choose an assignable staff role in this guild")
+        await self.repo.set_staff_role(self.actor, role.id, action == "grant")
+        await interaction.edit_original_response(content="Realm staff assignment saved.")
 
 
 class RealmDiscoveryView(ScopedAdminView):
