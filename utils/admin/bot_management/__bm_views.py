@@ -81,15 +81,18 @@ class CoreGuildConfigPanel(discord.ui.View):
         self.wizard = wizard
         self.field = field
         self.feature = feature
-        self.add_item(PanelSelect(self, [(s, s) for s in self.sections], "Configuration section", self.navigate))
+        self.add_item(PanelSelect(self, [(s, s) for s in self.sections], "Configuration section",
+                                  self.navigate, selected=section))
         options = {
             "General": {key: GENERAL[key] for key in PREFERENCES | LEVEL_FIELDS},
             "Branding": BRAND_FIELDS,
             "Modules": MODULES,
             "Channels": {key: CHANNELS[key] for key in ROUTES},
         }.get(section, {})
+        self.field_label = options.get(field)
         if options:
-            self.add_item(PanelSelect(self, options.items(), "Select a setting", self.select_field, row=1))
+            self.add_item(PanelSelect(self, options.items(), "Select a setting", self.select_field,
+                                      row=1, selected=field))
         if section == "Branding":
             self.add_item(PanelSelect(self, {"guild": "Guild defaults", "utility": "Utility", **MODULES}.items(),
                                       "Branding scope", self.select_feature, row=2, selected=feature or "guild"))
@@ -113,8 +116,8 @@ class CoreGuildConfigPanel(discord.ui.View):
             embed.add_field(name="Enabled modules", value=", ".join(selected) or "None", inline=False)
         if self.section == "Channels":
             embed.add_field(name="Beta channel", value=f"<#{BETA_CHANNEL}>", inline=False)
-        if self.field:
-            embed.add_field(name="Selected setting", value=self.field.replace("_", " "), inline=False)
+        if self.field_label:
+            embed.add_field(name="Selected setting", value=self.field_label, inline=False)
         return embed
 
     async def interaction_check(self, interaction):
@@ -137,7 +140,7 @@ class CoreGuildConfigPanel(discord.ui.View):
         await self.redraw(interaction, section)
 
     async def select_feature(self, interaction, feature):
-        await self.redraw(interaction, self.section, feature="" if feature == "guild" else feature)
+        await self.redraw(interaction, self.section, field=self.field, feature="" if feature == "guild" else feature)
 
     async def select_field(self, interaction, field):
         if self.section in {"Modules", "Channels"}:
