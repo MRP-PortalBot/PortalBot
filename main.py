@@ -114,11 +114,15 @@ class PortalBot(commands.Bot):
         _log.info("PortalBot instance created.")
 
     async def get_prefix(self, message: discord.Message):
-        if message.guild and self.core_database is None:
-            bot_data = get_bot_data_for_server(message.guild.id)
-            if bot_data and bot_data.prefix:
-                return commands.when_mentioned_or(bot_data.prefix)(self, message)
-        return commands.when_mentioned_or(DEFAULT_PREFIX)(self, message)
+        prefix = DEFAULT_PREFIX
+        if message.guild:
+            if self.core_database:
+                prefix = await CoreConfiguration(self.core_database).command_prefix(message.guild.id) or prefix
+            else:
+                bot_data = get_bot_data_for_server(message.guild.id)
+                if bot_data and bot_data.prefix:
+                    prefix = bot_data.prefix
+        return commands.when_mentioned_or(prefix)(self, message)
 
     async def on_ready(self):
         # Heavy lifting happens in the bot-management bootstrap Cog's on_ready.

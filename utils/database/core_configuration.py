@@ -31,7 +31,7 @@ KNOWN_MODULES = frozenset({
 MRP_MODULES = frozenset({"realm_profiles", "realm_management", "moderation"})
 PREFERENCES = {
     "server_name": "display_name", "server_desc": "description", "server_invite": "invite_url",
-    "timezone": "timezone", "nickname": "nickname", "enable_weekly_audit": "weekly_audit",
+    "timezone": "timezone", "nickname": "nickname", "enable_weekly_audit": "weekly_audit", "prefix": "prefix",
 }
 LEVEL_FIELDS = {"cooldown_time": "cooldown_seconds", "points_per_message": "points_per_message"}
 EXTRA_FIELDS = {
@@ -61,6 +61,19 @@ def snowflake(value):
     if not text.isascii() or not text.isdecimal() or not 0 < int(text) < 2**64:
         raise ValueError("A Discord identifier is required")
     return int(text)
+
+
+def prefix_entry(sections):
+    # The first two entries are reserved for the existing community information sections.
+    if not isinstance(sections, list):
+        return None
+    return next((entry for entry in sections[2:] if isinstance(entry, dict) and "command_prefix" in entry), None)
+
+
+def configured_prefix(extra_info):
+    entry = prefix_entry(json.loads(extra_info or "[]"))
+    value = entry["command_prefix"] if entry is not None else None
+    return value if isinstance(value, str) and 1 <= len(value) <= 16 and value.isprintable() else None
 
 
 @dataclass(frozen=True)
@@ -133,7 +146,19 @@ class CoreConfiguration:
             FROM guild_preferences p LEFT JOIN level_settings l ON l.guild_id=p.guild_id
             WHERE p.guild_id=%s
             """, (guild_id,))
-        return records[0] if records else {}
+        if not records:
+            return {}
+        preferences = records[0]
+        preferences["prefix"] = configured_prefix(preferences["extra_info"])
+        return preferences
+
+    async def command_prefix(self, guild_id):
+        if guild_id not in BETA_TEST_CHANNELS:
+            return None
+        records = await self._database.fetch(
+            "SELECT extra_info FROM guild_preferences WHERE guild_id=%s", (guild_id,),
+        )
+        return configured_prefix(records[0]["extra_info"]) if records else None
 
     async def set_setting(self, guild_id, actor_id, category, field, value, *, feature=""):
         guild_id, actor_id = snowflake(guild_id), snowflake(actor_id)
@@ -144,8 +169,13 @@ class CoreConfiguration:
             key = PREFERENCES.get(field)
             if field in LEVEL_FIELDS:
                 table, key = "level_settings", LEVEL_FIELDS[field]
-            elif field in EXTRA_FIELDS:
+            elif field in EXTRA_FIELDS or field == "prefix":
                 key = "extra_info"
+                if field == "prefix" and (
+                    not isinstance(value, str) or not 1 <= len(value) <= 16
+                    or value != value.strip() or not value.isprintable()
+                ):
+                    raise ValueError("Enter a prefix of 1–16 printable characters without surrounding spaces.")
         elif category == "branding" and feature in KNOWN_MODULES | {"", "utility"} and field in BRANDING_FIELDS:
             table, key, scope_name, scope_value = "guild_branding", field, "feature", feature
         elif category == "modules" and field in KNOWN_MODULES and isinstance(value, bool):
@@ -183,9 +213,16 @@ class CoreConfiguration:
                 sections = sections if isinstance(sections, list) else []
                 while len(sections) < 2:
                     sections.append({})
-                index, property_name = EXTRA_FIELDS[field]
-                section = sections[index] if isinstance(sections[index], dict) else {}
-                sections[index] = section | {property_name: value}
+                if field == "prefix":
+                    entry = prefix_entry(sections)
+                    if entry is None:
+                        entry = {}
+                        sections.append(entry)
+                    entry["command_prefix"] = value
+                else:
+                    index, property_name = EXTRA_FIELDS[field]
+                    section = sections[index] if isinstance(sections[index], dict) else {}
+                    sections[index] = section | {property_name: value}
                 current = json.dumps(sections, ensure_ascii=False)
             if previous == current:
                 return False
@@ -195,10 +232,12 @@ class CoreConfiguration:
                 rows(conn, f"INSERT INTO {table}(guild_id,{scope_name},{key}) VALUES(%s,%s,%s)", (*keys, current))
             else:
                 rows(conn, f"INSERT INTO {table}(guild_id,{key}) VALUES(%s,%s)", (*keys, current))
+            prior_audit = configured_prefix(previous) if field == "prefix" else previous
+            current_audit = value if field == "prefix" else current
             rows(conn, """INSERT INTO audit_events(guild_id,actor_id,category,action,target_key,
                 previous_value,current_value,occurred_at) VALUES (%s,%s,%s,%s,%s,%s,%s,UTC_TIMESTAMP(6))
                 """, (guild_id, actor_id, category, "configure", f"{feature}.{field}" if feature else field,
-                      json.dumps(previous), json.dumps(current)))
+                      json.dumps(prior_audit), json.dumps(current_audit)))
             return True
 
         return await self._database.transaction(operation)

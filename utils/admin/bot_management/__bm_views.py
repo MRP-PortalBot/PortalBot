@@ -3,6 +3,7 @@ import json
 
 import discord
 
+from utils.core_features.__constants import DEFAULT_PREFIX
 from utils.core_features.__branding import BRAND_FIELDS, brand_embed, resolve_branding
 from utils.core_features.__guild import DELEGABLE_MODULES, MODULES, guild_administrator, guild_config, legacy_realm_guild, module_available, module_selected
 from utils.database.__guild_models import GuildBranding, GuildRoleGrant
@@ -180,6 +181,8 @@ class CoreGuildConfigPanel(discord.ui.View):
         if section == "Branding":
             return (await self.repo.branding(guild_id, feature, inherit=False)).get(field)
         if section == "General":
+            if field == "prefix":
+                return prefs.get("prefix") or DEFAULT_PREFIX
             if field in EXTRA_FIELDS:
                 index, key = EXTRA_FIELDS[field]
                 sections = json.loads(prefs.get("extra_info") or "[]")
