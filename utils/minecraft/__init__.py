@@ -1,0 +1,1 @@
+"""Core Beta Minecraft integration."""

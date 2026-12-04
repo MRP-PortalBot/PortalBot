@@ -322,7 +322,7 @@ class BuildCommands(commands.Cog):
         cfg = _get_cfg(guild.id)
         notify_role = notification_role(guild, cfg.announce_role_id) if cfg and cfg.announce_role_id else None
         if notify_role is None:
-            await interaction.followup.send("Set a valid Build announcements role in /configure server.", ephemeral=True)
+            await interaction.followup.send("Set a valid Build announcements role in /configure guild.", ephemeral=True)
             return
 
         # --- Embed 1: Rules ---
@@ -535,7 +535,7 @@ class BuildRulesOptions(ui.Modal, title="Publish competition rules"):
             value = str(getattr(cfg, field, None) or "")
             channel = guild.get_channel(int(value)) if value.isdecimal() else None
             if not isinstance(channel, channel_type) or not channel.permissions_for(interaction.user).view_channel:
-                await interaction.response.send_message("Configure accessible Build rules, forum, and discussion channels in /configure server.", ephemeral=True)
+                await interaction.response.send_message("Configure accessible Build rules, forum, and discussion channels in /configure guild.", ephemeral=True)
                 return
             channels.append(channel)
         rules = channels[0]

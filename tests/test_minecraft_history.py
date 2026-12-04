@@ -1,0 +1,57 @@
+"""Regression checks for historical Realm activity and Beta command scoping."""
+
+from datetime import date, datetime, timedelta
+from types import SimpleNamespace
+import unittest
+
+import discord
+
+from utils.admin.bot_management.__bm_commands import setup
+from utils.database.core_configuration import BETA_GUILD, GuildConfig
+from utils.database.core_minecraft import CoreMinecraft
+from utils.minecraft.activity_credit import credited_totals
+from utils.minecraft.commands import reconcile_activity
+from utils.minecraft.daily_timeline import aggregate, render
+
+
+class MinecraftTests(unittest.IsolatedAsyncioTestCase):
+    async def test_beta_registration(self):
+        client = discord.Client(intents=discord.Intents.none())
+        tree = discord.app_commands.CommandTree(client)
+        await setup(SimpleNamespace(core_database=True, tree=tree))
+        guild = discord.Object(id=BETA_GUILD)
+        configure = tree.get_command("configure", guild=guild)
+        self.assertEqual({command.name for command in configure.commands}, {"guild", "minecraft", "setup"})
+        minecraft = tree.get_command("minecraft", guild=guild)
+        self.assertEqual({command.name for command in minecraft.commands}, {"status", "players", "timeline", "leaderboard"})
+        self.assertIsNone(tree.get_command("minecraft"))
+        self.assertEqual(discord.__version__, "2.7.1")
+
+    def test_module_is_opt_in_and_guild_scoped(self):
+        self.assertFalse(GuildConfig(BETA_GUILD, "UTC", 6, None, frozenset(), False).module_enabled("minecraft"))
+        with self.assertRaises(PermissionError):
+            CoreMinecraft(None, BETA_GUILD + 1)
+
+    def test_combined_realms_and_outage_gaps(self):
+        current = datetime(2026, 12, 4, 12)
+
+        def stamp(seconds):
+            return current + timedelta(seconds=seconds)
+
+        intervals = [
+            dict(connection_id=10, xuid=42, started_at=current, ended_at=stamp(60)),
+            dict(connection_id=11, xuid=42, started_at=stamp(30), ended_at=stamp(90)),
+        ]
+        samples = [
+            dict(connection_id=10, observed_at=current, online_xuids='["42"]'),
+            dict(connection_id=10, observed_at=stamp(30), online_xuids='[]'),
+            dict(connection_id=12, observed_at=current, online_xuids='["43"]'),
+            dict(connection_id=12, observed_at=stamp(300), online_xuids='["43"]'),
+        ]
+        activity = reconcile_activity(intervals, samples)
+        self.assertEqual(credited_totals(activity), {"42": 60})
+        day = date(2026, 12, 4)
+        groups, _, seconds = aggregate(activity, day)
+        self.assertEqual(seconds, 60)
+        png = render(day, groups, {"42": "Player"}, community_title="Beta")
+        self.assertTrue(png.startswith(b"\x89PNG"))

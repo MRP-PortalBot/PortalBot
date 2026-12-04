@@ -22,7 +22,7 @@ MRP_OWNER_FILTER = """(
 MRP_OWNER_PARAMS = (SYNTHETIC_ID_START, SYNTHETIC_GUILD_END, SYNTHETIC_ID_START, str(BETA_GUILD))
 KNOWN_MODULES = frozenset({
     "daily_questions", "build", "levels", "profile", "realm_profiles", "realm_management",
-    "rules", "moderation", "welcome",
+    "rules", "moderation", "welcome", "minecraft",
 })
 MRP_MODULES = frozenset({"realm_profiles", "realm_management", "moderation"})
 PREFERENCES = {

@@ -237,10 +237,17 @@ class ConfigCommands(app_commands.Group):
     def __init__(self):
         super().__init__(name="configure", description="Bot configuration commands")
 
-    @app_commands.command(name="server", description="Edit server bot configuration.")
+    @app_commands.command(name="guild", description="Edit guild bot configuration.")
     @app_commands.guild_only()
-    async def server(self, interaction: discord.Interaction):
+    async def guild(self, interaction: discord.Interaction):
         await self.open_panel(interaction)
+
+    @app_commands.command(name="minecraft", description="Manage Minecraft configuration in Beta.")
+    @app_commands.guild_only()
+    async def minecraft(self, interaction: discord.Interaction):
+        from utils.minecraft.commands import configure
+
+        await configure(interaction)
 
     @app_commands.command(name="setup", description="Start or resume server setup.")
     @app_commands.guild_only()
@@ -285,4 +292,12 @@ class ConfigCommands(app_commands.Group):
 
 async def setup(bot: discord.Client):
     bot.tree.add_command(PlatformCommands())
-    bot.tree.add_command(ConfigCommands())
+
+    if getattr(bot, "core_database", None):
+        from utils.minecraft.commands import MinecraftCommands
+
+        guild = discord.Object(id=BETA_GUILD)
+        bot.tree.add_command(ConfigCommands(), guild=guild)
+        bot.tree.add_command(MinecraftCommands(), guild=guild)
+    else:
+        bot.tree.add_command(ConfigCommands())

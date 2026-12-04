@@ -18,6 +18,7 @@ MODULES = {
     "levels": "Leveling", "profile": "Player profiles", "realm_profiles": "Realm profiles",
     "realm_management": "Legacy realm management", "rules": "Rules",
     "moderation": "Legacy banned list", "welcome": "Welcome messages",
+    "minecraft": "Minecraft integration",
 }
 DELEGABLE_MODULES = {"profile", "daily_questions", "build", "rules", "levels", "moderation"}
 COMMAND_MODULES = {
@@ -28,7 +29,7 @@ COMMAND_MODULES = {
 
 def module_available(guild_id, module):
     return (
-        guild_id is not None and module in MODULES
+        guild_id is not None and module in MODULES and module != "minecraft"
         and (module not in {"moderation", "realm_management", "realm_profiles"} or legacy_realm_guild(guild_id))
     )
 
