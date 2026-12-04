@@ -528,7 +528,12 @@ async def show_display_card(interaction, member, card, *, new_message=False):
             if repository:
                 config = await CoreConfiguration(interaction.client.core_database).guild(interaction.guild_id)
                 score = await repository.card_score(interaction.guild_id, member.id) if config.module_enabled("levels") else None
-                file = await generate_community_card(member, profile, own=own, core_data=(
+                realm_stats = None
+                if config.module_enabled("minecraft"):
+                    from utils.minecraft.commands import profile_playtime
+
+                    realm_stats = await profile_playtime(interaction, member.id)
+                file = await generate_community_card(member, profile, own=own, realm_stats=realm_stats, core_data=(
                     await repository.card_settings(interaction.guild_id), await core_branding(interaction),
                     player.minecraft, score,
                 ))

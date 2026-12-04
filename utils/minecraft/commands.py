@@ -10,16 +10,17 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import discord
 from discord import app_commands
 
-from utils.database.core_configuration import BETA_GUILD, CoreConfiguration
+from utils.database.core_configuration import BETA_MINECRAFT_CHANNELS, CoreConfiguration
 from utils.database.core_minecraft import CoreMinecraft
 from .activity_credit import ActivityRows, credited_totals
 from .presence import prefer_presence
+from .admin import MinecraftAdminView, configure_module
 from .daily_timeline import UTC, aggregate, duration, fallback, render, window
 
 
 def repository(interaction):
     database = getattr(interaction.client, "core_database", None)
-    if interaction.guild_id == BETA_GUILD and database:
+    if interaction.guild_id in BETA_MINECRAFT_CHANNELS and database:
         return CoreMinecraft(database, interaction.guild_id)
     return None
 
@@ -41,7 +42,13 @@ async def configure(interaction):
     embed.add_field(name="Active season", value=active["name"][:1024] if active else "None")
     summary = "\n".join(f'{row["id"]} · {row["label"]} ({row["state"]})' for row in connections)
     embed.add_field(name="Realm connections", value=summary[:1000] or "No Realm connections", inline=False)
-    view = DefaultConnectionView(interaction, connections) if connections else None
+    view = MinecraftAdminView(interaction)
+    if connections:
+        default_view = DefaultConnectionView(interaction, connections)
+        select = default_view.children[0]
+        default_view.remove_item(select)
+        select.row = 2
+        view.add_item(select)
     await interaction.edit_original_response(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -82,7 +89,11 @@ class DefaultConnectionView(discord.ui.View):
 def reconcile_activity(records, presence):
     intervals = defaultdict(list)
     samples = defaultdict(list)
+    live = []
     for record in records:
+        if record.get("method") == "live_presence":
+            live.append((str(record["xuid"]), record["started_at"], record["ended_at"]))
+            continue
         intervals[record["connection_id"]].append(
             (str(record["xuid"]), record["started_at"], record["ended_at"])
         )
@@ -93,6 +104,8 @@ def reconcile_activity(records, presence):
     for connection in intervals.keys() | samples.keys():
         combined.extend(prefer_presence(intervals[connection], samples[connection]))
         combined.presence.extend(prefer_presence([], samples[connection]))
+    combined.extend(live)
+    combined.presence.extend(live)
     return combined
 
 
@@ -117,6 +130,30 @@ async def get_activity(repo, guild, zone, season, selected, start=None, end=None
             member = guild.get_member(record["discord_id"])
             names[xuid] = member.display_name if member else record["gamertag"] or fallback(xuid)
     return activity, names, start, end
+
+
+async def profile_playtime(interaction, member_id):
+    repo = repository(interaction)
+    if not repo or not any(row["kind"] == "leaderboard" and row["details"].get("profile")
+                           for row in await repo.publication_configs()):
+        return None
+    xuid = await repo.linked_xuid(member_id)
+    if xuid is None:
+        return None
+    season = await repo.season()
+    prefs = await CoreConfiguration(repo.database).preferences(repo.guild_id)
+    try:
+        zone = ZoneInfo(prefs.get("timezone") or "America/Chicago")
+    except (ValueError, ZoneInfoNotFoundError):
+        zone = UTC
+    activity, _, start, end = await get_activity(
+        repo, interaction.guild, zone, season, None, end=datetime.now(UTC),
+    )
+    totals = credited_totals(activity, lo=start, hi=end)
+    rankings = sorted(totals, key=lambda xuid: (-totals[xuid], xuid))
+    if xuid not in totals:
+        return None
+    return {"realm_playtime": duration(totals[xuid]), "realm_rank": f"#{rankings.index(xuid) + 1}"}
 
 
 class LeaderboardPages(discord.ui.View):
@@ -158,6 +195,49 @@ class LeaderboardPages(discord.ui.View):
     async def next(self, interaction, button):
         self.page = min(self.last, self.page + 1)
         await interaction.response.edit_message(embed=self.embed(), view=self)
+
+
+    @discord.ui.button(label="My statistics", row=1)
+    async def my_statistics(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        identity = await repository(interaction).linked_xuid(interaction.user.id)
+        personal = next(((rank, seconds) for rank, (xuid, seconds) in enumerate(self.rankings, 1)
+                         if xuid == identity), None)
+        if personal:
+            rank, seconds = personal
+            message = f"Your rank is **{rank}** with **{duration(seconds)}** in this scope."
+        else:
+            message = "No ranked playtime is available for your verified Minecraft account in this scope."
+        await interaction.followup.send(message, ephemeral=True)
+
+    @discord.ui.button(label="Change scope", row=1)
+    async def change_scope(self, interaction, button):
+        await interaction.response.send_modal(LeaderboardScope(self))
+
+
+class LeaderboardScope(discord.ui.Modal, title="Select leaderboard scope"):
+    scope = discord.ui.TextInput(label="current / historical / lifetime / month / week", max_length=12)
+    season = discord.ui.TextInput(label="Season number (historical)", required=False, max_length=10)
+
+    def __init__(self, leaderboard):
+        super().__init__()
+        self.leaderboard = leaderboard
+
+    async def on_submit(self, interaction):
+        if not await self.leaderboard.interaction_check(interaction):
+            return
+        scope = self.scope.value.strip().lower()
+        scope = {"month":"monthly","week":"weekly"}.get(scope,scope)
+        season = self.season.value.strip()
+        if scope not in {"current", "historical", "lifetime", "monthly", "weekly"} or (
+                scope == "historical" and not season.isdecimal()):
+            await interaction.response.send_message("Choose a valid scope and season number.", ephemeral=True)
+            return
+        group = interaction.client.tree.get_command("minecraft", guild=discord.Object(id=interaction.guild_id))
+        if season and not season.isdecimal():
+            await interaction.response.send_message("Enter a numeric season.", ephemeral=True)
+            return
+        await group.leaderboard.callback(group, interaction, scope, int(season) if season else None)
 
 
 @app_commands.guild_only()
@@ -305,6 +385,70 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
     async def players(self, interaction: discord.Interaction, connection: str | None = None):
         await self.stored_status(interaction, connection, show_players=True)
 
+    async def staff(self, interaction):
+        if interaction.permissions.administrator:
+            return True
+        return await CoreConfiguration(interaction.client.core_database).delegated_role(
+            interaction.guild_id, "minecraft",
+            [role.id for role in interaction.user.roles if not role.managed and not role.is_default()],
+        )
+
+    async def live_connection(self, interaction, connection):
+        repo = repository(interaction)
+        connections = await repo.connections()
+        if connection is None:
+            return next((row for row in connections if int(row["is_default"])),
+                        connections[0] if len(connections) == 1 else None)
+        return next((row for row in connections if str(row["id"]) == connection), None)
+
+    @app_commands.command(description="Refresh Realm data and its configured Beta publications.")
+    async def refresh(self, interaction: discord.Interaction, connection: str | None = None):
+        if not await self.staff(interaction):
+            await interaction.response.send_message("Realm staff permission is required.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        runtime = interaction.client.minecraft_runtime
+        selected = await self.live_connection(interaction, connection)
+        if selected is None:
+            await interaction.edit_original_response(content="Choose an authorized Realm connection.")
+            return
+        from .bedrock.errors import RealmsError
+
+        try:
+            count = await runtime.collect(interaction.guild_id, selected["id"])
+            await runtime.publications.update(interaction.guild_id, force=True)
+        except (RealmsError, ValueError) as error:
+            await interaction.edit_original_response(content=f"Refresh could not complete ({error}).")
+            return
+        await repository(interaction).audit(interaction.user.id, "refresh", str(selected["id"]))
+        await interaction.edit_original_response(content=f"Received {count} new Realm observations.")
+
+    @app_commands.command(description="Enable or disable a Realm's persistent panel in the approved Beta channel.")
+    async def panel(self, interaction: discord.Interaction, enabled: bool = True, connection: str | None = None):
+        if not await self.staff(interaction):
+            await interaction.response.send_message("Realm staff permission is required.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        selected = await self.live_connection(interaction, connection)
+        if not selected:
+            await interaction.edit_original_response(content="Choose a Realm connection.")
+            return
+        repo = repository(interaction)
+        runtime = interaction.client.minecraft_runtime
+        try:
+            await runtime.publications.channel(interaction.guild_id)
+            existing = next((row["details"] for row in await repo.publication_configs()
+                             if row["kind"] == "panel" and row["connection_id"] == selected["id"]), {})
+            await repo.publication_config(interaction.user.id, "panel", selected["id"], existing | {"enabled": enabled})
+            if enabled:
+                await runtime.publications.update(interaction.guild_id, force=True)
+        except ValueError as error:
+            await interaction.edit_original_response(content=str(error))
+            return
+        await interaction.edit_original_response(content="Panel configuration saved.")
+
+    panel.autocomplete("connection")(connection_choices)
+    refresh.autocomplete("connection")(connection_choices)
     status.autocomplete("connection")(connection_choices)
     players.autocomplete("connection")(connection_choices)
     timeline.autocomplete("connection")(connection_choices)

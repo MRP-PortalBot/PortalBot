@@ -7,7 +7,7 @@ import unittest
 import discord
 
 from utils.admin.bot_management.__bm_commands import setup
-from utils.database.core_configuration import BETA_GUILD, GuildConfig
+from utils.database.core_configuration import BETA_GUILD, COASTAL_BETA_GUILD, BETA_MINECRAFT_CHANNELS, GuildConfig
 from utils.database.core_minecraft import CoreMinecraft
 from utils.minecraft.activity_credit import credited_totals
 from utils.minecraft.commands import reconcile_activity
@@ -23,12 +23,19 @@ class MinecraftTests(unittest.IsolatedAsyncioTestCase):
         configure = tree.get_command("configure", guild=guild)
         self.assertEqual({command.name for command in configure.commands}, {"guild", "minecraft", "setup"})
         minecraft = tree.get_command("minecraft", guild=guild)
-        self.assertEqual({command.name for command in minecraft.commands}, {"status", "players", "timeline", "leaderboard"})
+        self.assertEqual({command.name for command in minecraft.commands}, {"status", "players", "timeline", "leaderboard", "panel", "refresh"})
+        coastal = discord.Object(id=COASTAL_BETA_GUILD)
+        self.assertEqual({c.name for c in tree.get_command("configure", guild=coastal).commands}, {"guild", "minecraft"})
+        self.assertIsNone(tree.get_command("mrp", guild=coastal))
+        self.assertEqual(BETA_MINECRAFT_CHANNELS[COASTAL_BETA_GUILD], 1578497285409480907)
+        for registered in (minecraft, tree.get_command("configure", guild=coastal)):
+            self.assertEqual(registered.to_dict(tree)["name"], registered.name)
         self.assertIsNone(tree.get_command("minecraft"))
         self.assertEqual(discord.__version__, "2.7.1")
 
     def test_module_is_opt_in_and_guild_scoped(self):
         self.assertFalse(GuildConfig(BETA_GUILD, "UTC", 6, None, frozenset(), False).module_enabled("minecraft"))
+        self.assertEqual(CoreMinecraft(None, COASTAL_BETA_GUILD).guild_id, COASTAL_BETA_GUILD)
         with self.assertRaises(PermissionError):
             CoreMinecraft(None, BETA_GUILD + 1)
 

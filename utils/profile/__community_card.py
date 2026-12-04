@@ -29,6 +29,7 @@ FIELDS = {
     "logo": "Community logo", "joined": "Membership date", "status": "Membership status",
     "roles": "Selected roles", "level": "Community level", "xp": "Current XP",
     "progress": "XP progress", "rank": "Community rank",
+    "realm_playtime": "Minecraft playtime", "realm_rank": "Minecraft rank",
 }
 ARTWORK = {
     "classic": BACKGROUND_IMAGE_PATH,
@@ -44,7 +45,8 @@ CARD_OPTIONS = {
 }
 DEFAULTS = {
     "inherit_branding": True, "title": None, "accent": None, "background": None, "logo": None,
-    "visible": json.dumps(list(FIELDS)), "ordering": json.dumps(list(FIELDS)), "roles": "[]",
+    "visible": json.dumps([key for key in FIELDS if not key.startswith("realm_")]),
+    "ordering": json.dumps(list(FIELDS)), "roles": "[]",
 }
 LEVEL_FIELDS = ("level", "xp", "progress", "rank")
 FIELD_PROVIDERS = {}
@@ -448,7 +450,7 @@ def render_community_card(
     return discord.File(output, filename="community_profile.png", description="\n".join(description)[:1024])
 
 
-async def generate_community_card(member, profile, *, own=False, core_data=None):
+async def generate_community_card(member, profile, *, own=False, core_data=None, realm_stats=None):
     guild = member.guild
     if core_data is not None:
         core_settings, core_branding, minecraft, score = core_data
@@ -460,6 +462,9 @@ async def generate_community_card(member, profile, *, own=False, core_data=None)
     fields = [key for key in [*ordering, *(key for key in FIELDS if key not in ordering)] if key in visible]
     values = community_rows(member, profile, fields, set(map(str, json.loads(settings.roles))),
                             use_core=core_data is not None, core_score=score if core_data is not None else None)
+    if realm_stats:
+        values.update({key: [(value, None)] for key, value in realm_stats.items()})
+        fields.extend(key for key in realm_stats if key not in fields)
     branding = {}
     if settings.inherit_branding:
         branding = core_branding if core_data is not None else resolve_branding(guild.id, "profile")

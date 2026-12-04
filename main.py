@@ -18,7 +18,7 @@ from pygit2 import Repository, GIT_DESCRIBE_TAGS
 
 from utils.database import __database as database
 from utils.database.core_beta import CoreBetaDatabase, CORE_SCHEMA
-from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD, CoreConfiguration
+from utils.database.core_configuration import BETA_CHANNEL, BETA_GUILD, COASTAL_BETA_GUILD, CoreConfiguration
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
 from utils.core_features.__constants import DEFAULT_PREFIX
 from utils.core_features.__guild import COMMAND_MODULES, platform_administrator, require_module, module_enabled
@@ -61,7 +61,13 @@ class PBCommandTree(app_commands.CommandTree):
         module = COMMAND_MODULES.get((interaction.data or {}).get("name"))
         core = self.bot.core_database
         if core:
-            if interaction.guild_id != BETA_GUILD or (
+            root = (interaction.data or {}).get("name")
+            options = (interaction.data or {}).get("options") or []
+            coastal_allowed = interaction.guild_id == COASTAL_BETA_GUILD and (
+                root == "minecraft" or root == "configure" and options
+                and options[0]["name"] in {"guild", "minecraft"}
+            )
+            if (interaction.guild_id != BETA_GUILD and not coastal_allowed) or (
                 module and not await self.bot.core_module_enabled(interaction.guild_id, module)
             ):
                 if interaction.type is discord.InteractionType.autocomplete:
@@ -110,6 +116,7 @@ class PortalBot(commands.Bot):
         self.help_command = None
         self._start_time = uptime
         self.core_database = None
+        self.minecraft_runtime = None
         _log.info("PortalBot instance created.")
 
     async def get_prefix(self, message: discord.Message):
@@ -155,14 +162,19 @@ class PortalBot(commands.Bot):
             self.core_database = CoreBetaDatabase.from_environment(os.environ, self.application_id)
             await self.core_database.start()
             _log.info("Core Beta database validated.")
+            from utils.minecraft.runtime import MinecraftRuntime
+
+            self.minecraft_runtime = MinecraftRuntime(self)
         else:
             database.configure_database(application_id=self.application_id)
         for extension in EXTENSIONS:
             await self.load_extension(extension)
+        if self.minecraft_runtime:
+            self.minecraft_runtime.start()
         _log.info("Application extensions loaded.")
 
     async def core_module_enabled(self, guild_id, module):
-        if guild_id != BETA_GUILD:
+        if guild_id != BETA_GUILD and (guild_id, module) != (COASTAL_BETA_GUILD, "minecraft"):
             return False
         config = await CoreConfiguration(self.core_database).guild(guild_id)
         return bool(config and config.module_enabled(module))
@@ -174,6 +186,8 @@ class PortalBot(commands.Bot):
 
     async def close(self):
         try:
+            if self.minecraft_runtime:
+                await self.minecraft_runtime.close()
             await super().close()
         finally:
             if self.core_database:

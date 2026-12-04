@@ -93,12 +93,12 @@ def load_font(size, bold=False):
     return ImageFont.load_default(size=size)
 
 
-def render(day, groups, names, collected_at=None, *, zone=UTC, community_title, subtitle=""):
+def render(day, groups, names, collected_at=None, *, zone=UTC, community_title, subtitle="", background="#101a25", accent="#f6b46d", show_summary=True):
     from PIL import Image, ImageDraw
     lo, hi = window(day, zone)
     elapsed = (hi-lo).total_seconds()
     hours = int(elapsed / 3600)
-    image = Image.new('RGB', (1200, 212 + max(1, len(groups))*70), '#101a25')
+    image = Image.new('RGB', (1200, 212 + max(1, len(groups))*70), background)
     draw = ImageDraw.Draw(image)
 
     font = load_font
@@ -114,10 +114,10 @@ def render(day, groups, names, collected_at=None, *, zone=UTC, community_title, 
         return text + '…'
 
     draw.rectangle((12, 12, 1187, image.height-13), outline='#304658', width=2)
-    draw.rectangle((12, 12, 20, 20), fill='#f6b46d')
-    draw.rectangle((1180, 12, 1187, 20), fill='#f6b46d')
+    draw.rectangle((12, 12, 20, 20), fill=accent)
+    draw.rectangle((1180, 12, 1187, 20), fill=accent)
     draw.text((30, 25), community_title, font=title, fill='#e3edf5')
-    draw.text((30, 61), subtitle, font=regular, fill='#f6b46d')
+    draw.text((30, 61), subtitle, font=regular, fill=accent)
     draw.text((30, 96), 'Observed Realm Activity', font=heading, fill='#e3edf5')
     draw.text((1170, 32), f'{day:%B %d, %Y}', font=heading, fill='#e3edf5', anchor='ra')
     draw.text((1170, 68), f'{zone} · {hours}-hour day', font=small, fill='#afc5d7', anchor='ra')
@@ -159,14 +159,18 @@ def render(day, groups, names, collected_at=None, *, zone=UTC, community_title, 
         footer = 'Playtime credit · Live 100%, Stories-only 50% · Dark = future'
     elif hours != 24:
         footer = f'Playtime credit · Live 100%, Stories-only 50% · {hours}h DST day'
-    draw.text((30, image.height-32), footer, font=small, fill='#8fa7bb')
+    if show_summary:
+        total = sum(group_credit(groups, xuid) for xuid in groups)
+        footer = f"{len(groups)} players · {duration(total)} credited | " + footer
+        draw.text((30, image.height-32), footer, font=small, fill='#8fa7bb')
     if collected_at is not None:
         local = collected_at.astimezone(zone)
         stamp = f"{local:%B} {local.day}, {local.year} {local:%I:%M %p}".replace(' 0', ' ')
         collection = 'Last successful collection: ' + stamp
     else:
         collection = 'Last successful collection: unavailable'
-    draw.text((1170, image.height-32), collection, font=small, fill='#8fa7bb', anchor='ra')
+    if collected_at is not None:
+        draw.text((1170, image.height-32), collection, font=small, fill='#8fa7bb', anchor='ra')
     output = io.BytesIO()
     image.save(output, format='PNG')
     return output.getvalue()

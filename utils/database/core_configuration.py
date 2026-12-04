@@ -8,6 +8,9 @@ from .core_beta import rows
 
 BETA_GUILD = 448488274562908170
 BETA_CHANNEL = 1577426015578235073
+COASTAL_BETA_GUILD = 305767872410419211
+COASTAL_BETA_CHANNEL = 1578497285409480907
+BETA_MINECRAFT_CHANNELS = {BETA_GUILD: BETA_CHANNEL, COASTAL_BETA_GUILD: COASTAL_BETA_CHANNEL}
 SYNTHETIC_ID_START = 2**62
 SYNTHETIC_GUILD_END = SYNTHETIC_ID_START + 2**61 - 1
 # The correction records the exact genuine owner after validating the protected policy.
@@ -60,7 +63,7 @@ class GuildConfig:
 
     def module_enabled(self, module):
         return (
-            self.setup_step >= 6
+            (self.setup_step >= 6 or self.guild_id == COASTAL_BETA_GUILD and module == "minecraft")
             and module in KNOWN_MODULES
             and module in self.enabled_modules
             and (module not in MRP_MODULES or self.is_mrp)
@@ -73,7 +76,7 @@ class CoreConfiguration:
 
     async def guild(self, guild_id):
         guild_id = snowflake(guild_id)
-        if guild_id != BETA_GUILD:
+        if guild_id not in BETA_MINECRAFT_CHANNELS:
             return None
         records = await self._database.fetch(f"""
             SELECT p.guild_id,p.timezone,p.setup_step,p.nickname,m.module,m.enabled,
@@ -88,7 +91,7 @@ class CoreConfiguration:
         return GuildConfig(
             guild_id, base["timezone"], base["setup_step"], base["nickname"],
             frozenset(item["module"] for item in records if item["enabled"]),
-            bool(base["is_mrp"]),
+            guild_id == BETA_GUILD and bool(base["is_mrp"]),
         )
 
     async def register_guild(self, guild_id):
@@ -106,19 +109,21 @@ class CoreConfiguration:
         await self._database.transaction(operation)
 
     async def preferences(self, guild_id):
-        if snowflake(guild_id) != BETA_GUILD:
+        guild_id = snowflake(guild_id)
+        if guild_id not in BETA_MINECRAFT_CHANNELS:
             return {}
         records = await self._database.fetch("""
             SELECT p.display_name,p.description,p.invite_url,p.timezone,p.nickname,p.weekly_audit,
                    p.setup_step,l.cooldown_seconds,l.points_per_message
             FROM guild_preferences p LEFT JOIN level_settings l ON l.guild_id=p.guild_id
             WHERE p.guild_id=%s
-            """, (BETA_GUILD,))
+            """, (guild_id,))
         return records[0] if records else {}
 
     async def set_setting(self, guild_id, actor_id, category, field, value, *, feature=""):
         guild_id, actor_id = snowflake(guild_id), snowflake(actor_id)
-        if guild_id != BETA_GUILD or actor_id >= SYNTHETIC_ID_START:
+        coastal_minecraft = guild_id == COASTAL_BETA_GUILD and category == "modules" and field == "minecraft"
+        if (guild_id != BETA_GUILD and not coastal_minecraft) or actor_id >= SYNTHETIC_ID_START:
             raise PermissionError("Only the authorized Beta guild can edit these settings.")
         table, key, scope_name, scope_value = "guild_preferences", None, None, None
         if category == "general":
@@ -140,7 +145,11 @@ class CoreConfiguration:
 
         def operation(conn):
             parent = rows(conn, "SELECT setup_step FROM guild_preferences WHERE guild_id=%s FOR UPDATE", (guild_id,))
-            if not parent:
+            if not parent and coastal_minecraft:
+                rows(conn, "SELECT guild_id FROM guilds WHERE guild_id=%s FOR UPDATE", (guild_id,))
+                rows(conn, """INSERT IGNORE INTO guild_preferences(guild_id,timezone,setup_step)
+                          VALUES(%s,'America/Chicago',0)""", (guild_id,))
+            elif not parent:
                 raise ValueError("Guild configuration is unavailable.")
             if category == "setup" and parent[0]["setup_step"] + 1 != value:
                 raise ValueError("Setup changed. Reopen the panel.")
@@ -166,7 +175,7 @@ class CoreConfiguration:
 
     async def branding(self, guild_id, feature):
         guild_id = snowflake(guild_id)
-        if guild_id != BETA_GUILD:
+        if guild_id != BETA_GUILD and (guild_id, feature) != (COASTAL_BETA_GUILD, "minecraft"):
             return {}
         records = await self._database.fetch("""
             SELECT feature,author_name,author_icon,color,thumbnail,footer_text,footer_icon,banner
@@ -212,7 +221,7 @@ class CoreConfiguration:
 
     async def delegated_role(self, guild_id, module, member_role_ids):
         guild_id = snowflake(guild_id)
-        if guild_id != BETA_GUILD:
+        if guild_id != BETA_GUILD and (guild_id, module) != (COASTAL_BETA_GUILD, "minecraft"):
             return False
         roles = {snowflake(role_id) for role_id in member_role_ids}
         if not roles:
