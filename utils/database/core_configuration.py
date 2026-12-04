@@ -9,6 +9,17 @@ from .core_beta import rows
 BETA_GUILD = 448488274562908170
 BETA_CHANNEL = 1577426015578235073
 SYNTHETIC_ID_START = 2**62
+SYNTHETIC_GUILD_END = SYNTHETIC_ID_START + 2**61 - 1
+# The correction records the exact genuine owner after validating the protected policy.
+MRP_OWNER_FILTER = """(
+    mg.guild_id BETWEEN %s AND %s OR (
+        mg.guild_id<%s AND EXISTS (
+            SELECT 1 FROM audit_events a WHERE a.guild_id=mg.guild_id AND a.category='migration'
+              AND a.action='phase4f_bind_genuine_mrp' AND a.target_key=%s
+        )
+    )
+)"""
+MRP_OWNER_PARAMS = (SYNTHETIC_ID_START, SYNTHETIC_GUILD_END, SYNTHETIC_ID_START, str(BETA_GUILD))
 KNOWN_MODULES = frozenset({
     "daily_questions", "build", "levels", "profile", "realm_profiles", "realm_management",
     "rules", "moderation", "welcome",
@@ -64,13 +75,13 @@ class CoreConfiguration:
         guild_id = snowflake(guild_id)
         if guild_id != BETA_GUILD:
             return None
-        records = await self._database.fetch("""
+        records = await self._database.fetch(f"""
             SELECT p.guild_id,p.timezone,p.setup_step,p.nickname,m.module,m.enabled,
-                   EXISTS(SELECT 1 FROM mrp_guild WHERE singleton=1 AND guild_id BETWEEN %s AND %s) AS is_mrp
+                   EXISTS(SELECT 1 FROM mrp_guild mg WHERE mg.singleton=1 AND {MRP_OWNER_FILTER}) AS is_mrp
             FROM guild_preferences p
             LEFT JOIN guild_modules m ON m.guild_id=p.guild_id
             WHERE p.guild_id=%s
-            """, (SYNTHETIC_ID_START, SYNTHETIC_ID_START + 2**61 - 1, guild_id))
+            """, (*MRP_OWNER_PARAMS, guild_id))
         if not records:
             return None
         base = records[0]
