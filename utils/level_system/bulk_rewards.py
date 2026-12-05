@@ -1,6 +1,7 @@
 """Bulk leveling reward definitions with preview and separately gated Discord creation."""
 import asyncio
 import csv
+from colorsys import hsv_to_rgb
 import io
 import os
 
@@ -39,6 +40,49 @@ def parse_rewards(text):
 
 def creation_approved(guild_id):
     return str(guild_id) in {value.strip() for value in os.getenv("PORTALBOT_BETA_LEVEL_ROLE_CREATION_GUILDS", "").split(",")}
+
+
+def rainbow_colors(plan):
+    ordered = sorted(plan, key=lambda row: (row[1], row[0].casefold()))
+    colors = {}
+    for index, (name, _, _) in enumerate(ordered):
+        hue = 0.78 * index / max(1, len(ordered) - 1)
+        rgb = (round(channel * 255) for channel in hsv_to_rgb(hue, 0.8, 0.95))
+        colors[name] = discord.Color.from_rgb(*rgb)
+    return colors
+
+
+class RewardImportPreview(ConfirmOperation):
+    def __init__(self, interaction, plan, apply):
+        super().__init__(interaction, self.apply)
+        self.plan = plan
+        self.colors = rainbow_colors(plan)
+        self.save = apply
+        self.use_rainbow = False
+        self.hold = False
+        self.rainbow.disabled = all(role is not None for _, _, role in plan)
+
+    def embed(self):
+        lines = []
+        for name, xp, role in sorted(self.plan, key=lambda row: (row[1], row[0].casefold())):
+            action = "Existing role" if role else "Create role"
+            if role is None and self.use_rainbow:
+                action += f" · `{self.colors[name]}`"
+            lines.append(f"{discord.utils.escape_markdown(name)} · {xp:,} XP · {action}")
+        embed = discord.Embed(title="Review leveling rewards", description="\n".join(lines)[:4096])
+        if self.hold:
+            embed.set_footer(text="Role creation awaits Beta approval for this guild.")
+        return embed
+
+    async def apply(self, interaction):
+        await self.save(interaction, self.colors if self.use_rainbow else {})
+
+    @discord.ui.button(label="Rainbow colors: Off")
+    async def rainbow(self, interaction, button):
+        self.use_rainbow = not self.use_rainbow
+        button.label = "Rainbow colors: On" if self.use_rainbow else "Rainbow colors: Off"
+        await interaction.response.edit_message(embed=self.embed(), view=self,
+                                                 allowed_mentions=discord.AllowedMentions.none())
 
 
 class RewardBulkModal(discord.ui.Modal, title="Import leveling rewards"):
@@ -96,7 +140,7 @@ class RewardBulkModal(discord.ui.Modal, title="Import leveling rewards"):
         baseline = await repo.reward_bindings(interaction.guild_id)
         missing = any(role is None for _, _, role in plan)
 
-        async def apply(confirmed):
+        async def apply(confirmed, colors):
             await confirmed.response.defer()
             guild_id = confirmed.guild_id
             async with self.locks.setdefault(guild_id, asyncio.Lock()):
@@ -109,7 +153,7 @@ class RewardBulkModal(discord.ui.Modal, title="Import leveling rewards"):
                     for name, xp, role in plan:
                         if role is None:
                             created = await confirmed.guild.create_role(name=name, permissions=discord.Permissions.none(),
-                                reason=f"PortalBot approved leveling CSV by {confirmed.user.id}")
+                                color=colors.get(name, discord.Color.default()), reason=f"PortalBot approved leveling CSV by {confirmed.user.id}")
                             role = created.id
                         resolved.append((role, name, xp))
                 except discord.HTTPException:
@@ -121,11 +165,12 @@ class RewardBulkModal(discord.ui.Modal, title="Import leveling rewards"):
                 await confirmed.edit_original_response(
                     content=f"Saved {count} reward bindings. Role assignment requires separate delivery approval.", view=None)
 
-        description = "\n".join(f"{discord.utils.escape_markdown(name)} · {xp:,} XP · {'Existing role' if role else 'Create role'}"
-                                 for name, xp, role in plan)
         held = missing and not creation_approved(interaction.guild_id)
-        embed = discord.Embed(title="Review leveling rewards", description=description[:4096])
+        preview = RewardImportPreview(interaction, plan, apply)
+        embed = preview.embed()
         if held:
+            preview.confirm.disabled = True
+            preview.hold = True
             embed.set_footer(text="Role creation awaits Beta approval for this guild.")
         await interaction.edit_original_response(embed=embed,
-            view=None if held else ConfirmOperation(interaction, apply), allowed_mentions=discord.AllowedMentions.none())
+            view=preview, allowed_mentions=discord.AllowedMentions.none())
