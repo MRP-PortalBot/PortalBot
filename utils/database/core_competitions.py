@@ -131,6 +131,37 @@ class CoreCompetitions:
 
         await self._database.transaction(operation)
 
+    async def finalize(self, guild_id, actor, identifier, forum_id):
+        from .core_beta import rows
+
+        if guild_id not in BETA_TEST_CHANNELS:
+            raise PermissionError("This competition is outside approved Beta.")
+
+        def operation(conn):
+            eligible = rows(conn, """SELECT c.id FROM competitions c
+                JOIN guild_modules m ON m.guild_id=c.guild_id AND m.module='build' AND m.enabled=1
+                WHERE c.guild_id=%s AND c.id=%s AND c.scope='local' AND c.forum_channel_id=%s
+                  AND c.status IN ('submissions','voting') AND c.voting_end<=UTC_TIMESTAMP(6) FOR UPDATE""",
+                (guild_id, identifier, forum_id))
+            if not eligible:
+                raise ValueError("This local competition is no longer eligible to finalize.")
+            results = rows(conn, """SELECT e.id,COUNT(v.entry_id) AS votes FROM competition_entries e
+                LEFT JOIN competition_votes v ON v.competition_id=e.competition_id AND v.entry_id=e.id
+                WHERE e.competition_id=%s AND e.origin_guild_id=%s AND e.thread_id IS NOT NULL
+                GROUP BY e.id ORDER BY votes DESC,e.id""", (identifier, guild_id))
+            rank, previous = 0, None
+            for position, result in enumerate(results, 1):
+                if result["votes"] != previous:
+                    rank = position
+                    previous = result["votes"]
+                rows(conn, """INSERT INTO competition_results(competition_id,entry_id,`rank`,vote_count,finalized_at)
+                    VALUES(%s,%s,%s,%s,UTC_TIMESTAMP(6))""", (identifier, result["id"], rank, previous))
+            rows(conn, "UPDATE competitions SET status='closed' WHERE guild_id=%s AND id=%s", (guild_id, identifier))
+            self.audit(conn, guild_id, actor, identifier, "finalize")
+            return len(results)
+
+        return await self._database.transaction(operation)
+
     async def ballot(self, guild_id, forum_id):
         if guild_id not in BETA_TEST_CHANNELS:
             return []

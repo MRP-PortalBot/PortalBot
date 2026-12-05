@@ -120,7 +120,7 @@ async def profile_playtime(interaction, member_id):
 
 
 class LeaderboardPages(discord.ui.View):
-    def __init__(self, interaction, rankings, names, title, options):
+    def __init__(self, interaction, rankings, names, title, options, observed):
         super().__init__(timeout=300)
         self.owner_id = interaction.user.id
         self.guild_id = interaction.guild_id
@@ -128,6 +128,7 @@ class LeaderboardPages(discord.ui.View):
         self.names = names
         self.title = title
         self.options = options
+        self.observed = observed
         self.page = 0
         self.last = max(0, (len(rankings) - 1) // 10)
 
@@ -152,7 +153,7 @@ class LeaderboardPages(discord.ui.View):
 
     async def image(self):
         image = await asyncio.to_thread(
-            render_page, (self.rankings, self.names, None), self.page, label=self.title, background=self.options.get("background", "#101a25"),
+            render_page, (self.rankings, self.names, self.observed), self.page, label=self.title, background=self.options.get("background", "#101a25"),
             highlight=self.options.get("accent", "#f6b46d"),
         )
         return discord.File(io.BytesIO(image), "leaderboard.png")
@@ -294,10 +295,11 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
                     show_summary=settings.get("summary", True), subtitle=f"{subtitle} · Page {index}/{len(pages)}",
                 )
                 files.append(discord.File(io.BytesIO(image), f"timeline-{index}.png"))
-            await interaction.edit_original_response(
-                content="Showing the first 1,000 players. Select a Realm to narrow the view." if len(pages) > 10 else None,
-                attachments=files,
-            )
+            observed = await repo.latest_observation(selected["id"] if selected else None)
+            stamp = discord.utils.format_dt(observed, "R") if observed else "Unavailable"
+            notice = "\nShowing the first 1,000 players. Select a Realm to narrow the view." if len(pages) > 10 else ""
+            await interaction.edit_original_response(content=f"Last successful live observation · {stamp}{notice}",
+                                                     attachments=files)
         finally:
             for file in files:
                 file.close()
@@ -317,7 +319,7 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
             if scope == "historical" and season is None:
                 raise ValueError("Enter a season number.")
             repo, zone, selected_season, selected = await self.context(
-                interaction, connection, season, active=scope == "current" and connection is None,
+                interaction, connection, season, active=scope == "current",
             )
         except ValueError as error:
             await interaction.edit_original_response(content=str(error))
@@ -339,7 +341,9 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
         }.get(scope, "Lifetime")
         if selected:
             label = f'{selected["label"]} · {label}'
-        view = LeaderboardPages(interaction, rankings, names, f'{options.get("title") or "Minecraft playtime"} · {label}'[:256], options)
+        observed = await repo.latest_observation(selected["id"] if selected else None)
+        view = LeaderboardPages(interaction, rankings, names, f'{options.get("title") or "Minecraft playtime"} · {label}'[:256],
+                                options, observed)
         embed = view.embed()
         embed.set_image(url="attachment://leaderboard.png")
         file = await view.image()

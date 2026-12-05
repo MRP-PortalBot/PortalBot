@@ -127,11 +127,11 @@ def state_for(config, module, progress):
 
 
 class Dashboard(discord.ui.View):
-    def __init__(self, interaction, config, progress):
+    def __init__(self, interaction, config, progress, readiness):
         super().__init__(timeout=300)
         self.guild_id, self.actor = config.guild_id, interaction.user.id
         self.selected = "guild"
-        self.config, self.progress = config, progress
+        self.config, self.progress, self.readiness = config, progress, readiness
         choices = [(key, value[0]) for key, value in MODULES.items() if key != "mrp" or config.is_mrp]
         self.add_item(PanelSelect(self, choices, "Choose a module", self.choose, selected=self.selected))
 
@@ -142,7 +142,8 @@ class Dashboard(discord.ui.View):
         embed = discord.Embed(title="PortalBot setup", description="Choose a module to set up, resume, or review.")
         for key, (name, _, _) in MODULES.items():
             if key != "mrp" or self.config.is_mrp:
-                embed.add_field(name=name, value=state_for(self.config, key, self.progress.get(key)))
+                value = self.readiness.get(key) or state_for(self.config, key, self.progress.get(key))
+                embed.add_field(name=name, value=value)
         return embed
 
     async def choose(self, interaction, value):
@@ -169,7 +170,26 @@ async def show_dashboard(interaction: discord.Interaction):
     repository, config = await load_guild(interaction)
     records = await repository.database.fetch("""SELECT module,current_step,completed,skipped FROM configuration_progress
         WHERE guild_id=%s AND entity_id=0 AND wizard_version=1""", (config.guild_id,))
-    view = Dashboard(interaction, config, {row["module"]: row for row in records})
+    readiness = {}
+    if config.setup_step >= 6:
+        readiness["guild"] = "Ready"
+    if config.module_enabled("minecraft"):
+        from utils.database.core_minecraft import CoreMinecraft
+
+        minecraft = CoreMinecraft(repository.database, config.guild_id)
+        runtime = getattr(interaction.client, "minecraft_runtime", None)
+        if not runtime or not runtime.enabled:
+            readiness["minecraft"] = "Paused · live provider unavailable"
+        elif not await minecraft.authorized_connections():
+            readiness["minecraft"] = "Needs Attention · authorize a Realm"
+    if config.module_enabled("daily_questions") and not await repository.outbound_channel(config.guild_id, "daily_questions.post"):
+        readiness["questions"] = "Needs Attention · assign posting channel"
+    if config.module_enabled("build"):
+        from utils.build_competitions.core_operations import approved_forum
+
+        if not approved_forum(interaction.guild):
+            readiness["build"] = "Paused · approved forum required"
+    view = Dashboard(interaction, config, {row["module"]: row for row in records}, readiness)
     await interaction.edit_original_response(embed=view.embed(), view=view)
 
 

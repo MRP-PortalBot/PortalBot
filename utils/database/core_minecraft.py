@@ -115,6 +115,17 @@ class CoreMinecraft:
 
         await self.database.transaction(operation)
 
+    async def latest_observation(self, connection_id=None):
+        parameters = [self.guild_id]
+        by_connection = ""
+        if connection_id is not None:
+            by_connection = "AND connection_id=%s"
+            parameters.append(snowflake(connection_id))
+        result = await self.database.fetch(f"""SELECT MAX(last_success_at) AS observed
+            FROM realm_collection_state WHERE guild_id=%s AND job='collection' {by_connection}""", tuple(parameters))
+        observed = result[0]["observed"] if result else None
+        return observed.replace(tzinfo=timezone.utc) if observed else None
+
     async def status(self, connection_id):
         records = await self.database.fetch("""
             SELECT c.state,p.observed_at,p.online_xuids,t.last_attempt_at,t.last_success_at,t.outcome

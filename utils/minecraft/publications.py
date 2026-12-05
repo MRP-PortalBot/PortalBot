@@ -181,7 +181,7 @@ class MinecraftPublications:
                 today = now.date()
                 key = f"{kind}:{identifier or 'community'}"
                 after_daily_time = now.strftime("%H:%M") >= settings.get("time", "00:05")
-                tick = (today, now.hour, after_daily_time) if kind == "timeline" else None
+                tick = (today, now.hour, now.minute // 5, after_daily_time) if kind == "timeline" else None
                 if tick and not force and self.last.get((guild_id, key)) == tick:
                     continue
                 title = settings.get("title") or branding.get("author_name") or channel.guild.name
@@ -277,7 +277,10 @@ class MinecraftPublications:
                                          key=lambda xuid: (-totals[xuid], xuid))
                         lines = [f"{i}. {discord.utils.escape_markdown(names.get(xuid, fallback(xuid)))} · {duration(totals[xuid])}"
                                  for i, xuid in enumerate(ranking[:10], 1)]
-                        subtitle = selected_season["name"] if selected_season else "Stored playtime"
+                        subtitle = selected_season["name"] if selected_season else {
+                            "monthly": "This month", "weekly": "This week",
+                        }.get(scope, "Lifetime")
+                        observed = await repo.latest_observation(identifier)
                         embed = discord.Embed(title=f"{title} · {subtitle}"[:256],
                                               description="\n".join(lines) or "No qualifying stored activity.")
                         entries = [(xuid, totals[xuid]) for xuid in ranking]
@@ -285,7 +288,7 @@ class MinecraftPublications:
                         if await repo.publication_signature(kind, key) == digest:
                             continue
                         image = await asyncio.to_thread(
-                            render_page, (entries, names, None),
+                            render_page, (entries, names, observed),
                             0, label=embed.title, zone=zone, background=settings.get('background', '#101a25'),
                             highlight=settings.get('accent', '#f6b46d'),
                         )

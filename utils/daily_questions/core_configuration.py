@@ -6,6 +6,14 @@ from utils.database.core_questions import CoreQuestions
 from utils.minecraft.admin import AdminForm, ConfirmOperation, PagedSelection
 
 
+class QuestionForm(AdminForm):
+    def __init__(self, view, title, fields, handler):
+        super().__init__(view, title, fields, handler)
+        body = self.children[0]
+        body.max_length = 1000
+        body.style = discord.TextStyle.paragraph
+
+
 class QuestionTools(discord.ui.View):
     def __init__(self, interaction):
         super().__init__(timeout=300)
@@ -29,7 +37,7 @@ class QuestionTools(discord.ui.View):
         async def save(submitted, body):
             await self.repository.suggest(self.guild_id, self.actor, submitted.user.display_name, body)
             await submitted.edit_original_response(content="Suggestion saved for review.")
-        await interaction.response.send_modal(AdminForm(self, "Suggest a question", [("Question", True, None)], save))
+        await interaction.response.send_modal(QuestionForm(self, "Suggest a question", [("Question", True, None)], save))
 
     @discord.ui.button(label="Preview manual question")
     async def preview(self, interaction, button):
@@ -124,8 +132,8 @@ class QuestionTools(discord.ui.View):
                 await confirmed.edit_original_response(content="Shared bank question saved.", view=None)
             await submitted.edit_original_response(content="Confirm the change to the shared question bank?",
                                                    view=QuestionBankConfirmation(submitted, confirm))
-        await interaction.response.send_modal(AdminForm(self, "Shared question bank", [
-            ("Question text", True, question["body"][:200] if question else None),
+        await interaction.response.send_modal(QuestionForm(self, "Shared question bank", [
+            ("Question text", True, question["body"][:1000] if question else None),
             ("Available (yes / no)", True, "yes" if not question or question["enabled"] else "no"),
         ], save))
 

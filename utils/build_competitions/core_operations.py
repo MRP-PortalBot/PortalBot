@@ -156,6 +156,37 @@ class BuildSetup(ScopedAdminView):
                                                  view=BuildSelection(interaction, seasons, choose))
 
 
+    @discord.ui.button(label="Finalize completed voting")
+    async def finalize(self, interaction, button):
+        await interaction.response.defer(ephemeral=True)
+        forum = approved_forum(interaction.guild)
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        entries = [(row["theme"], row["id"]) for row in await self.repository.local_seasons(self.guild_id)
+                   if forum and row["status"] in {"submissions", "voting"}
+                   and row["forum_channel_id"] == forum.id and row["voting_end"] <= now]
+        if not entries:
+            await interaction.edit_original_response(content="No approved competition is ready to finalize.")
+            return
+
+        async def choose(selected, identifier):
+            if not await self.interaction_check(selected):
+                return
+
+            async def finalize(confirmed):
+                await confirmed.response.defer()
+                current = approved_forum(confirmed.guild)
+                if current is None or current.id != forum.id:
+                    raise ValueError("The approved forum changed.")
+                count = await self.repository.finalize(self.guild_id, self.actor, identifier, current.id)
+                await confirmed.edit_original_response(content=f"Results saved for {count} entries.", view=None)
+
+            await selected.response.edit_message(content="Close voting and record the final ranks?",
+                                                 view=BuildConfirmation(selected, finalize))
+
+        await interaction.edit_original_response(content="Choose a competition to finalize.",
+                                                 view=BuildSelection(interaction, entries, choose))
+
+
 async def submit_core(interaction, caption, images, world_link):
     forum = approved_forum(interaction.guild)
     if forum is None:
