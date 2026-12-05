@@ -16,7 +16,8 @@ log = logging.getLogger(__name__)
 
 def approved_category(guild):
     value = os.getenv("PORTALBOT_BETA_MRP_PROVISION_CATEGORY", "")
-    if guild.id != BETA_GUILD or not value.isdecimal() or not guild.me:
+    if (guild.id != BETA_GUILD or os.getenv("PORTALBOT_BETA_MRP_OPERATOR_PROVISION") != "1"
+            or not value.isdecimal() or not guild.me or not guild.me.guild_permissions.manage_roles):
         return None
     category = guild.get_channel(int(value))
     if isinstance(category, discord.CategoryChannel) and category.permissions_for(guild.me).manage_channels:
@@ -51,42 +52,72 @@ async def open_provision(interaction):
     await interaction.response.defer(ephemeral=True)
     category = approved_category(interaction.guild)
     if category is None:
-        await interaction.edit_original_response(content="Provisioning awaits an approved Beta category.")
+        await interaction.edit_original_response(content="Provisioning awaits an approved Beta category and explicit operator-role creation approval.")
         return
     repo = CoreMRP(interaction.client.core_database)
     candidates = await repo.applications(BETA_GUILD)
-    entries = [(row["name"], row["id"]) for row in candidates if row["status"] in {"approved", "accepted"}]
+    entries = [(row["name"], row) for row in candidates if row["status"] in {"approved", "accepted"}
+               and row["applicant_id"] and row["listing_id"] is None]
     if not entries:
         await interaction.edit_original_response(content="There are no approved applications awaiting provisioning.")
         return
 
-    async def select(selected, identifier):
+    async def select(selected, candidate):
+        identifier = candidate["id"]
+
         async def confirm(confirmed):
             await confirmed.response.defer()
             current = approved_category(confirmed.guild)
             if current is None or current.id != category.id:
                 raise ValueError("The approved category changed. Reopen provisioning.")
-            application = await repo.provision(BETA_GUILD, confirmed.user.id, identifier)
+            role = channel = None
+            reason = f"PortalBot Beta approved Realm application {identifier}"
             try:
-                owner = await confirmed.guild.fetch_member(application["applicant_id"])
-                channel = await confirmed.guild.create_text_channel(
-                    f'realm-{identifier}', category=current, topic=application["name"],
+                owner = await confirmed.guild.fetch_member(candidate["applicant_id"])
+                bot = confirmed.guild.me
+                if owner.bot or owner == confirmed.guild.owner or owner.top_role >= bot.top_role:
+                    raise ValueError("The applicant is outside PortalBot's assignable role hierarchy.")
+                application = await repo.provision(BETA_GUILD, confirmed.user.id, identifier,
+                                                  expected_applicant=owner.id)
+                role = await confirmed.guild.create_role(
+                    name=f'{application["name"][:97]} OP', permissions=discord.Permissions.none(),
+                    color=discord.Color.blue(), mentionable=True, reason=reason,
+                )
+                if role >= bot.top_role or role.managed or role.permissions.value:
+                    raise ValueError("Discord returned an operator role that cannot be safely assigned.")
+                channel = await current.create_text_channel(
+                    f'realm-{identifier}', topic=application["name"],
                     overwrites={
                         confirmed.guild.default_role: discord.PermissionOverwrite(view_channel=False),
-                        owner: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True),
-                        confirmed.guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True),
+                        role: discord.PermissionOverwrite(
+                            view_channel=True, send_messages=True, read_message_history=True,
+                            manage_channels=True, manage_webhooks=True, manage_messages=True,
+                        ),
+                        bot: discord.PermissionOverwrite(view_channel=True, send_messages=True,
+                                                         read_message_history=True, manage_channels=True),
                     },
-                    reason=f"PortalBot Beta approved Realm application {identifier}",
+                    reason=reason,
                 )
-            except discord.HTTPException:
-                log.exception("Beta Realm provisioning requires reconciliation for application %s", identifier)
-                await confirmed.edit_original_response(content="Provisioning is reserved for staff recovery.", view=None)
+                await owner.add_roles(role, reason=reason)
+                await repo.provision(BETA_GUILD, confirmed.user.id, identifier, channel_id=channel.id, role_id=role.id,
+                                     expected_applicant=owner.id)
+            except (discord.HTTPException, ValueError, PermissionError) as error:
+                log.exception("Beta Realm application %s needs reconciliation (role=%s, channel=%s)",
+                              identifier, getattr(role, "id", None), getattr(channel, "id", None))
+                notice = str(error) if isinstance(error, (ValueError, PermissionError)) and role is None else (
+                    "Discord could not confirm provisioning. Check the Beta audit log before retrying."
+                )
+                await confirmed.edit_original_response(content=notice, view=None)
                 return
-            await repo.provision(BETA_GUILD, confirmed.user.id, identifier, channel_id=channel.id)
-            await confirmed.edit_original_response(content=f"Realm listing provisioned in {channel.mention}.", view=None)
+            await confirmed.edit_original_response(
+                content=f"Realm listing provisioned in {channel.mention} with operator role {role.mention}.",
+                view=None, allowed_mentions=discord.AllowedMentions.none(),
+            )
 
-        await selected.response.edit_message(content=f"Provision a private Realm channel under {category.mention}?",
-                                             view=ProvisionConfirm(selected, confirm))
+        await selected.response.edit_message(
+            content=f"Create a private Realm channel under {category.mention} and assign its operator role to the applicant?",
+            view=ProvisionConfirm(selected, confirm),
+        )
 
     await interaction.edit_original_response(content="Choose an approved application.",
                                              view=ProvisionSelection(interaction, entries, select))

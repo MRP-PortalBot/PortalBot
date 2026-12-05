@@ -543,6 +543,12 @@ class CoreMinecraft:
         """, (self.guild_id, BETA_MINECRAFT_CHANNELS[self.guild_id], snowflake(message_id)))
         return found[0]["connection_id"] if found else None
 
+    async def published_message(self, kind, key):
+        found = await self.database.fetch("""SELECT kind,publication_key,message_id,signature FROM realm_publications
+            WHERE guild_id=%s AND channel_id=%s AND kind=%s AND publication_key=%s AND state='published'""",
+            (self.guild_id, BETA_MINECRAFT_CHANNELS[self.guild_id], kind, key))
+        return found[0] if found else None
+
     async def publication_signature(self, kind, key):
         found = await self.database.fetch("""SELECT signature FROM realm_publications
             WHERE guild_id=%s AND channel_id=%s AND kind=%s AND publication_key=%s AND state='published'""",

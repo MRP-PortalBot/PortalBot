@@ -288,7 +288,7 @@ class MinecraftAdminView(ScopedAdminView):
                                                  view=PagedSelection(interaction, entries, choose))
 
     @discord.ui.button(label="Publications", row=1)
-    async def publication(self, interaction, button):
+    async def publication(self, interaction, button, *, kind=None):
         await interaction.response.defer(ephemeral=True, thinking=True)
         from .publication_settings import PUBLICATION_TYPES, PublicationSettings
 
@@ -298,7 +298,8 @@ class MinecraftAdminView(ScopedAdminView):
             if kind in {"timeline", "leaderboard"}:
                 entries.insert(0, ("Whole community", None))
             if not entries:
-                await selected.response.edit_message(content="Connect a Realm first.", view=None)
+                edit = selected.edit_original_response if selected.response.is_done() else selected.response.edit_message
+                await edit(content="Connect a Realm first.", embed=None, view=None)
                 return
 
             async def choose_scope(scoped, identifier):
@@ -310,9 +311,13 @@ class MinecraftAdminView(ScopedAdminView):
                 view = PublicationSettings(scoped, self, kind, identifier, label, existing, seasons)
                 await scoped.response.edit_message(content=None, embed=view.embed(), view=view)
 
-            await selected.response.edit_message(content="Choose the Realm or community scope.",
-                                                 view=PagedSelection(selected, entries, choose_scope))
+            edit = selected.edit_original_response if selected.response.is_done() else selected.response.edit_message
+            await edit(content="Choose the Realm or community scope.", embed=None,
+                       view=PagedSelection(selected, entries, choose_scope))
 
+        if kind:
+            await choose_kind(interaction, kind)
+            return
         await interaction.edit_original_response(content="Choose a publication to configure.",
             view=PagedSelection(interaction, [(label, key) for key, label in PUBLICATION_TYPES.items()], choose_kind))
 

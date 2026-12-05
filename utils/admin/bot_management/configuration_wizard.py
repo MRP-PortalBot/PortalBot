@@ -8,6 +8,7 @@ from discord import app_commands
 from utils.database.configuration_progress import ConfigurationProgress
 from utils.database.core_configuration import BETA_GUILD, BETA_TEST_CHANNELS, CoreConfiguration
 from .__bm_views import CoreGuildConfigPanel, PanelButton, PanelSelect
+from .wizard_inputs import GuidedSetting, feature_inputs
 
 
 @dataclass(frozen=True)
@@ -17,35 +18,50 @@ class Step:
     section: str = "Overview"
     field: str | None = None
     optional: bool = True
+    feature: str = ""
 
 
 MODULES = {
     "guild": ("Guild", None, (
-        Step("Administrator roles", "Review who can configure the guild and which roles receive operational access.", "Roles"),
+        Step("Administrator roles", "Review who can configure the guild and which roles receive operational access.", "Roles", "admin_role"),
         Step("Guild identity", "Set the name shown in PortalBot content.", "General", "server_name"),
         Step("Local timezone", "Controls time-based features unless a module has an override.", "General", "timezone"),
         Step("Command prefix", "Changes how members invoke the authorized prefix command.", "General", "prefix"),
-        Step("Shared branding", "Supply defaults that modules may inherit.", "Branding"),
-        Step("Channels and logs", "Review route assignments in this guild.", "Channels"),
-        Step("Module availability", "Choose which modules to make available after reviewing their effects.", "Modules"),
+        Step("Shared branding", "Supply defaults that modules may inherit.", "Branding", "color"),
+        Step("Channels and logs", "Review route assignments in this guild.", "Channels", "audit_channel"),
+        Step("Minecraft availability", "Enable this guild module after reviewing its effects.", "Modules", "minecraft"),
+        Step("Bot nickname", "Set PortalBot’s server-specific nickname.", "General", "nickname"),
+        Step("Bot avatar", "Set PortalBot’s server-specific avatar.", "General", "bot_avatar"),
+        *(Step(label, "Review this module’s availability before enabling it.", "Modules", key)
+          for key, label in (("profile", "Profiles availability"), ("levels", "Leveling availability"),
+                             ("build", "Build availability"), ("daily_questions", "Questions availability"),
+                             ("rules", "Rules availability"), ("welcome", "Welcome availability"))),
     )),
     "minecraft": ("Minecraft", "minecraft", (
-        Step("Account authorization", "Authorize a Beta Realm service account independently of personal profile verification."),
-        Step("Realm discovery", "Reuse records with exact IDs and preserve inaccessible historical Realms."),
-        Step("Default Realm and seasons", "Select a default and preserve all associations when starting a season."),
-        Step("Collection and staff", "Review authorized connections, observation health and delegated access."),
-        Step("Status and timeline", "Choose settings and confirm work in an approved Beta destination."),
-        Step("Leaderboards and Stories", "Review scopes, filtering and archive-only historical imports."),
+        Step("Account authorization", "Authorize a Beta service account independently of profile verification.", field="authorize"),
+        Step("Realm discovery", "Reuse exact Realm IDs and preserve inaccessible historical Realms.", field="discovery"),
+        Step("Default Realm", "Choose the default connection used by live commands.", field="default_connection"),
+        Step("Realm staff", "Choose eligible staff for Realm operations.", "Permissions", "minecraft"),
+        Step("Status panel", "Choose a Realm and review its publication settings before activation.", field="panel"),
+        Step("Leaderboard", "Configure a leaderboard for a Realm or the community.", field="leaderboard"),
+        Step("Season definition", "Save the name, dates and artwork for a season.", field="season"),
+        Step("Active season", "Review a season before changing active historical scope.", field="activate"),
+        Step("Timeline", "Configure the daily activity report.", field="timeline"),
+        Step("Realm Stories", "Configure feed delivery and filtering.", field="story"),
+        Step("Realms Pro metrics", "Configure a metrics publication for an eligible Realm.", field="metrics"),
     )),
     "leveling": ("Leveling", "levels", (
-        Step("XP amounts and cooldown", "Configure the future minimum and maximum XP and the message cooldown."),
-        Step("Excluded roles", "Choose roles that should not receive XP."),
-        Step("Announcements", "Confirm level-up notice delivery in the approved Beta channel."),
+        Step("Minimum XP award", "Set the lower bound for future eligible messages.", field="minimum"),
+        Step("Excluded roles", "Choose roles that should not receive future XP.", field="roles"),
+        Step("Level-up announcements", "Enable or pause notices in the approved Beta channel.", field="announcements"),
         Step("Excluded channels", "Messages in these channels accrue no XP.", "Channels", "blocked_channels"),
         Step("Reward staff", "Choose who can operate leveling features. Discord reward writes remain paused.", "Permissions", "levels"),
         Step("Weekly audit", "Review the preference for XP auditing.", "General", "enable_weekly_audit"),
-        Step("Ranks and thresholds", "Set rank names and bind a role to each level threshold."),
-        Step("Reward role delivery", "Review approved reward roles and confirm delivery separately."),
+        Step("Ranks and thresholds", "Review or edit a saved rank and its reward threshold.", field="rewards"),
+        Step("Reward role delivery", "Review approved reward roles and confirm delivery separately.", field="reward_delivery"),
+        Step("Maximum XP award", "Set the upper bound for future eligible messages.", field="maximum"),
+        Step("XP cooldown", "Set how often an eligible member can earn XP.", field="cooldown_seconds"),
+        Step("New reward binding", "Choose the role for a new rank binding.", field="add_reward"),
     )),
     "build": ("Build competitions", "build", (
         Step("Competition staff", "Delegate eligible staff for the guild-local competition.", "Permissions", "build"),
@@ -54,14 +70,20 @@ MODULES = {
         Step("Discussion channel", "Set the discussion route for the guild-local competition.", "Channels", "discussion_channel_id"),
         Step("Announcements", "Review the route and recipient role before enabling posting.", "Channels", "announce_channel_id"),
         Step("Announcement role", "Choose the intended audience for build announcements.", "Roles", "announce_role_id"),
+        Step("Competition draft", "Save a season with its submission and voting windows. Activation is separate.", field="build_draft"),
+        Step("Message-count eligibility", "Set a minimum message count for a local draft.", field="build_message_minimum"),
+        Step("Competition activation", "Review a saved draft and its approved forum.", field="build_activate"),
     )),
     "profiles": ("Profiles", "profile", (
         Step("Profile branding", "Choose whether community cards inherit shared guild branding.", "Community Profiles", "inherit_branding"),
-        Step("Title and artwork", "Choose the visual identity of the Community card.", "Community Profiles"),
+        Step("Card title", "Choose the title shown on the Community card.", "Community Profiles", "title"),
         Step("Visible fields", "Control what information appears in Community cards.", "Community Profiles", "visible"),
         Step("Display order", "Arrange visible Community card fields.", "Community Profiles", "ordering"),
         Step("Displayed roles", "Display eligible roles on Community cards.", "Community Profiles", "roles"),
         Step("Profile staff", "Delegate eligible staff for community profile operations.", "Permissions", "profile"),
+        Step("Card accent", "Choose the accent color.", "Community Profiles", "accent"),
+        Step("Card background", "Choose bundled artwork or supply a Discord image.", "Community Profiles", "background"),
+        Step("Card logo", "Choose the image shown as the community logo.", "Community Profiles", "logo"),
     )),
     "questions": ("Daily Questions", "daily_questions", (
         Step("Posting channel", "Choose the approved destination for scheduled questions.", "Channels", "daily_question_channel"),
@@ -74,14 +96,15 @@ MODULES = {
     )),
     "welcome": ("Welcome", "welcome", (
         Step("Welcome channel", "Choose the approved destination for join messages.", "Channels", "welcome_channel"),
-        Step("Welcome appearance", "Review the welcome feature's embed branding.", "Branding"),
+        Step("Welcome color", "Choose the welcome embed color.", "Branding", "color", feature="welcome"),
     )),
     "mrp": ("Minecraft Realm Portal", "realm_profiles", (
-        Step("Realm directory and operations", "Review MRP-only module availability and provisioning holds.", "Modules"),
+        Step("Realm directory and operations", "Review MRP-only module availability and provisioning holds.", "Modules", "realm_profiles"),
         Step("Application responses", "Review the approved MRP response route.", "Channels", "realm_channel_response"),
         Step("Moderation reports", "Review the MRP-only banned-list destination.", "Channels", "bannedlist_response_channel"),
         Step("Moderation staff", "Delegate authorized MRP moderation operators.", "Permissions", "moderation"),
         Step("Owner check-ins", "Review the monthly check-in route and the operational hold.", "Channels", "monthly_checkin_channel"),
+        Step("Provisioning", "Review approved applications and the Beta category and operator-role gate.", field="mrp_provision"),
     )),
 }
 
@@ -206,8 +229,8 @@ class Wizard(discord.ui.View):
         self.back.disabled = self.index == 0
         self.next.disabled = self.index == len(self.steps)
         self.skip.disabled = self.next.disabled or not self.steps[self.index].optional
-        self.edit.disabled = self.next.disabled
-        self.complete.disabled = self.module != "guild" or not self.next.disabled or config.setup_step >= 6
+        if self.module != "guild" or not self.next.disabled or config.setup_step >= 6:
+            self.remove_item(self.complete)
 
     async def interaction_check(self, interaction):
         return await require_admin(interaction, self.guild_id, self.actor)
@@ -217,13 +240,24 @@ class Wizard(discord.ui.View):
             completed, skipped = map(lambda key: set(json.loads(self.state[key])), ("completed", "skipped"))
             lines = [f"{step.name} · {'Reviewed' if index in completed else 'Skipped' if index in skipped else 'Pending'}"
                      for index, step in enumerate(self.steps)]
+            flag = MODULES[self.module][1]
+            if flag:
+                editor = GuidedSetting(interaction, repository, config, {}, self,
+                                       Step("Module availability", "", "Modules", flag))
+                enabled = flag in config.enabled_modules
+                self.add_item(PanelButton("Review pause" if enabled else "Review activation", editor.toggle, row=3))
+                lines.append(f"\nModule switch · {'Enabled' if enabled else 'Disabled'}")
             return discord.Embed(title=f"{self.name} setup · Review", description="\n".join(lines))
         step = self.steps[self.index]
         embed = discord.Embed(title=f"{self.name} setup · {step.name}", description=step.detail)
-        if step.field:
-            panel = CoreGuildConfigPanel(interaction, repository, config, {}, step.section, False, field=step.field)
-            value = await panel.load_value(step.section, step.field, "", await repository.preferences(config.guild_id))
-            embed.add_field(name="Saved value", value=discord.utils.escape_mentions(str(value)[:1000]) if value is not None else "Default / not set")
+        if step.section == "Overview":
+            value = await feature_inputs(self, interaction, repository, step.field)
+        else:
+            prefs = await repository.preferences(config.guild_id)
+            panel = GuidedSetting(interaction, repository, config, prefs, self, step)
+            value = await panel.attach(interaction)
+        embed.add_field(name="Current value", value=discord.utils.escape_mentions(str(value)[:1000])
+                        if value is not None else "Default / not set", inline=False)
         return embed
 
     async def move(self, interaction, destination, mark=None):
@@ -244,11 +278,6 @@ class Wizard(discord.ui.View):
     async def back(self, interaction, button):
         await self.move(interaction, self.index - 1)
 
-    @discord.ui.button(label="Edit setting", style=discord.ButtonStyle.primary, row=1)
-    async def edit(self, interaction, button):
-        await open_module(interaction, self.module, step=self.steps[self.index],
-                          guard=(self.module, 0, self.state["edit_revision"]))
-
     @discord.ui.button(label="Next", row=1)
     async def next(self, interaction, button):
         await self.move(interaction, self.index + 1, mark="completed")
@@ -257,7 +286,7 @@ class Wizard(discord.ui.View):
     async def skip(self, interaction, button):
         await self.move(interaction, self.index + 1, mark="skipped")
 
-    @discord.ui.button(label="Finish guild setup", style=discord.ButtonStyle.success, row=2)
+    @discord.ui.button(label="Finish guild setup", style=discord.ButtonStyle.success, row=4)
     async def complete(self, interaction, button):
         from utils.minecraft.admin import ConfirmOperation
 
@@ -301,7 +330,7 @@ async def open_wizard(interaction, module):
     await interaction.edit_original_response(embed=await view.embed(interaction, repository, config), view=view)
 
 
-async def open_module(interaction, module, *, step=None, guard=None):
+async def open_module(interaction, module):
     if not await require_admin(interaction):
         return
     if module == "minecraft":
@@ -310,7 +339,7 @@ async def open_module(interaction, module, *, step=None, guard=None):
         await configure(interaction)
         return
     await interaction.response.defer(ephemeral=True, thinking=True)
-    if module == "leveling" and (step is None or step.section == "Overview"):
+    if module == "leveling":
         from utils.level_system.configuration import LevelingOptions
         from utils.database.core_levels import CoreLevels
 
@@ -326,8 +355,7 @@ async def open_module(interaction, module, *, step=None, guard=None):
         await interaction.edit_original_response(content="MRP configuration is available only in the MRP guild.")
         return
     prefs = await repository.preferences(config.guild_id)
-    section = step.section if step else ("Overview" if module == "guild" else MODULES[module][2][0].section)
-    field = step.field if step else None
+    section = "Overview" if module == "guild" else MODULES[module][2][0].section
     feature = "welcome" if module == "welcome" and section == "Branding" else ""
     scope = None
     if module != "guild":
@@ -339,11 +367,8 @@ async def open_module(interaction, module, *, step=None, guard=None):
                 scope[item.section] = {item.field}
             elif scope[item.section] is not None:
                 scope[item.section].add(item.field)
-    panel = CoreGuildConfigPanel(interaction, repository, config, prefs, section, False, field=field,
-                                feature=feature, edit_guard=guard, scope=scope)
-    if field:
-        panel.value = await panel.load_value(section, field, feature, prefs)
-    if step is None and module in {"build", "questions", "mrp"}:
+    panel = CoreGuildConfigPanel(interaction, repository, config, prefs, section, False, feature=feature, scope=scope)
+    if module in {"build", "questions", "mrp"}:
         async def operations(clicked):
             if module == "mrp":
                 from utils.admin_mrp.core_operations import open_provision

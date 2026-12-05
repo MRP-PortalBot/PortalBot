@@ -25,7 +25,7 @@ class CoreCompetitions:
         if guild_id not in BETA_TEST_CHANNELS:
             return []
         return await self._database.fetch("""SELECT id,theme,status,forum_channel_id,announce_message_id,
-            submission_start,submission_end,voting_start,voting_end FROM competitions
+            submission_start,submission_end,voting_start,voting_end,min_server_messages FROM competitions
             WHERE guild_id=%s AND scope='local' ORDER BY id DESC LIMIT 100""", (guild_id,))
 
     async def create_draft(self, guild_id, actor, theme, dates):
@@ -45,6 +45,21 @@ class CoreCompetitions:
             return identifier
         return await self._database.transaction(operation)
 
+    async def set_message_minimum(self, guild_id, actor, identifier, minimum):
+        from .core_beta import rows
+
+        if guild_id not in BETA_TEST_CHANNELS or not 0 <= minimum <= 2**31 - 1:
+            raise ValueError("Enter a nonnegative server message minimum.")
+        def operation(conn):
+            found = rows(conn, """SELECT id FROM competitions
+                WHERE guild_id=%s AND id=%s AND scope='local' AND status='draft' FOR UPDATE""", (guild_id, identifier))
+            if not found:
+                raise ValueError("Only an inactive local draft can change this rule.")
+            rows(conn, "UPDATE competitions SET min_server_messages=%s WHERE guild_id=%s AND id=%s",
+                 (minimum, guild_id, identifier))
+            self.audit(conn, guild_id, actor, identifier, "message_minimum")
+        await self._database.transaction(operation)
+
     async def activate(self, guild_id, actor, identifier, forum_id):
         from .core_beta import rows
 
@@ -57,7 +72,9 @@ class CoreCompetitions:
                 raise ValueError("A local competition is already active.")
             with conn.cursor() as cursor:
                 cursor.execute("""UPDATE competitions SET status='submissions',forum_channel_id=%s
-                    WHERE guild_id=%s AND id=%s AND scope='local' AND status='draft' AND submission_end>UTC_TIMESTAMP(6)""",
+                    WHERE guild_id=%s AND id=%s AND scope='local' AND status='draft' AND submission_end>UTC_TIMESTAMP(6) AND EXISTS (
+                      SELECT 1 FROM guild_modules m WHERE m.guild_id=competitions.guild_id
+                        AND m.module='build' AND m.enabled=1)""",
                     (forum_id, guild_id, identifier))
                 if cursor.rowcount != 1:
                     raise ValueError("The competition is no longer a valid draft.")
@@ -66,7 +83,16 @@ class CoreCompetitions:
             self.audit(conn, guild_id, actor, identifier, "activate")
         await self._database.transaction(operation)
 
-    async def reserve_entry(self, guild_id, member, forum_id, caption, images, world_link):
+    async def submission_minimum(self, guild_id, forum_id):
+        if guild_id not in BETA_TEST_CHANNELS:
+            return None
+        found = await self._database.fetch("""SELECT min_server_messages FROM competitions
+            WHERE guild_id=%s AND scope='local' AND forum_channel_id=%s AND status='submissions'
+              AND UTC_TIMESTAMP(6)>=submission_start AND UTC_TIMESTAMP(6)<submission_end
+            ORDER BY id DESC LIMIT 1""", (guild_id, forum_id))
+        return found[0]["min_server_messages"] if found else None
+
+    async def reserve_entry(self, guild_id, member, forum_id, caption, images, world_link, *, message_count=0):
         from .core_beta import rows
         from .core_profiles import CoreProfiles
         from .core_configuration import SYNTHETIC_ID_START
@@ -81,8 +107,8 @@ class CoreCompetitions:
             if not seasons:
                 raise ValueError("No local competition is accepting submissions here.")
             season = seasons[0]
-            if season["min_server_messages"]:
-                raise ValueError("This season requires a message count that Core Beta cannot verify.")
+            if message_count < season["min_server_messages"]:
+                raise ValueError("The minimum server message count could not be verified.")
             from datetime import datetime, timezone
             if (datetime.now(timezone.utc) - member.created_at).days < season["min_account_days"]:
                 raise ValueError("Your Discord account does not meet the minimum age.")
@@ -165,13 +191,13 @@ class CoreCompetitions:
     async def ballot(self, guild_id, forum_id):
         if guild_id not in BETA_TEST_CHANNELS:
             return []
-        return await self._database.fetch("""SELECT e.id,e.thread_id,c.id AS season_id,c.theme FROM competition_entries e
+        return await self._database.fetch("""SELECT e.id,e.thread_id,c.id AS season_id,c.theme,c.min_server_messages FROM competition_entries e
             JOIN competitions c ON c.id=e.competition_id AND c.guild_id=e.origin_guild_id
             WHERE c.guild_id=%s AND c.scope='local' AND c.status IN ('submissions','voting')
               AND UTC_TIMESTAMP(6)>=c.voting_start AND UTC_TIMESTAMP(6)<c.voting_end
               AND e.thread_id IS NOT NULL AND c.forum_channel_id=%s ORDER BY e.id""", (guild_id, forum_id))
 
-    async def vote(self, guild_id, member, entry, forum_id):
+    async def vote(self, guild_id, member, entry, forum_id, *, message_count=0):
         from .core_beta import rows
         from .core_profiles import CoreProfiles
         from .core_configuration import SYNTHETIC_ID_START
@@ -188,7 +214,7 @@ class CoreCompetitions:
             if not found or found[0]["player_id"] == member.id:
                 raise ValueError("This entry is unavailable or belongs to you.")
             from datetime import datetime, timezone
-            if found[0]["min_server_messages"] or (
+            if message_count < found[0]["min_server_messages"] or (
                     datetime.now(timezone.utc) - member.created_at).days < found[0]["min_account_days"]:
                 raise ValueError("Your voting eligibility could not be confirmed.")
             CoreProfiles._save_player(conn, member.id, member.display_name)

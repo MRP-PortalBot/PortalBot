@@ -95,6 +95,7 @@ class MinecraftPublications:
         self.bot = runtime.bot
         self.lock = asyncio.Lock()
         self.last = {}
+        self.checked = {}
 
     async def run(self):
         await self.bot.wait_until_ready()
@@ -120,11 +121,29 @@ class MinecraftPublications:
             raise ValueError("Bot cannot publish to the approved Beta channel")
         return channel
 
+    async def needs_update(self, repo, channel, kind, key, signature):
+        record = await repo.published_message(kind, key)
+        if not record or not record["message_id"]:
+            return True
+        identifier = (repo.guild_id, record["message_id"])
+        now = time.monotonic()
+        if now - self.checked.get(identifier, float("-inf")) >= 1800:
+            self.checked = {item: stamp for item, stamp in self.checked.items() if now - stamp < 1800}
+            try:
+                await channel.fetch_message(record["message_id"])
+            except discord.NotFound as error:
+                if error.code != 10008:
+                    raise
+                await repo.mark_missing_publication(self.bot.user.id, record)
+                return True
+            self.checked[identifier] = now
+        return record["signature"] != signature
+
     async def deliver(self, repo, channel, kind, key, connection, *, embed=None, file=None, day=None, view=None, mention=None, signature=None):
         if channel.id != BETA_MINECRAFT_CHANNELS[repo.guild_id] or channel.guild.id != repo.guild_id:
             raise ValueError("Publication destination is outside the Beta policy")
         signature = signature or signature_for(embed.to_dict() if embed else None)
-        if await repo.publication_signature(kind, key) == signature:
+        if not await self.needs_update(repo, channel, kind, key, signature):
             return
         marker = "PortalBot ref " + sha256(f"{repo.guild_id}:{kind}:{key}".encode()).hexdigest()[:16]
         embed = embed or discord.Embed()
@@ -241,7 +260,7 @@ class MinecraftPublications:
                                 report_key = f"{key}:{day}" if index == 1 else f"{key}:{day}:page:{index}"
                                 digest = signature_for(page, page.credits, names, title, settings, day, str(zone), season,
                                                        index, len(pages))
-                                if not force and await repo.publication_signature(kind, report_key) == digest:
+                                if not await self.needs_update(repo, channel, kind, report_key, digest):
                                     continue
                                 subtitle = season["name"] if season and settings.get("season_name", True) else ""
                                 if len(pages) > 1:
@@ -285,7 +304,7 @@ class MinecraftPublications:
                                               description="\n".join(lines) or "No qualifying stored activity.")
                         entries = [(xuid, totals[xuid]) for xuid in ranking]
                         digest = signature_for(entries, names, embed.to_dict(), settings.get('background'), settings.get('accent'))
-                        if await repo.publication_signature(kind, key) == digest:
+                        if not await self.needs_update(repo, channel, kind, key, digest):
                             continue
                         image = await asyncio.to_thread(
                             render_page, (entries, names, observed),

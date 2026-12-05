@@ -1,25 +1,18 @@
 """Local Core Beta build operations with approved forum and announcement gates."""
 from datetime import datetime, timezone
 import asyncio
-import json
-import os
 from urllib.parse import urlsplit
 
 import discord
 
 from utils.database.core_competitions import CoreCompetitions
-from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
+from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration, approved_build_forum_id
 from utils.minecraft.admin import AdminForm, ConfirmOperation, PagedSelection, ScopedAdminView
 
 
 def approved_forum(guild):
-    if guild.id not in BETA_TEST_CHANNELS:
-        return None
-    try:
-        identifier = int(json.loads(os.getenv("PORTALBOT_BETA_BUILD_FORUMS", "{}")).get(str(guild.id), 0))
-    except (ValueError, TypeError, AttributeError):
-        return None
-    channel = guild.get_channel(identifier)
+    identifier = approved_build_forum_id(guild.id)
+    channel = guild.get_channel(identifier) if identifier else None
     if (not isinstance(channel, discord.ForumChannel) or channel.guild.id != guild.id or not guild.me
             or not channel.permissions_for(guild.me).view_channel
             or not channel.permissions_for(guild.me).send_messages
@@ -30,8 +23,6 @@ def approved_forum(guild):
 
 async def staff(interaction):
     if interaction.guild_id not in BETA_TEST_CHANNELS:
-        return False
-    if not await interaction.client.core_module_enabled(interaction.guild_id, "build"):
         return False
     if interaction.permissions.manage_guild:
         return True
@@ -50,10 +41,18 @@ class BuildSelection(PagedSelection):
         return False
 
 
+class BuildDraftSelection(PagedSelection):
+    async def interaction_check(self, interaction):
+        if (self.guild_id, self.actor) == (interaction.guild_id, interaction.user.id) and await staff(interaction):
+            return True
+        await interaction.response.send_message("Build staff access is required.", ephemeral=True)
+        return False
+
+
 class BuildConfirmation(ConfirmOperation):
     async def interaction_check(self, interaction):
         if (self.guild_id, self.actor) == (interaction.guild_id, interaction.user.id):
-            if await staff(interaction):
+            if await staff(interaction) and await interaction.client.core_module_enabled(self.guild_id, "build"):
                 return True
         await interaction.response.send_message("Build staff access is required.", ephemeral=True)
         return False
@@ -65,7 +64,10 @@ class BuildSetup(ScopedAdminView):
         self.repository = CoreCompetitions(interaction.client.core_database)
 
     async def interaction_check(self, interaction):
-        return await BuildConfirmation.interaction_check(self, interaction)
+        if (self.guild_id, self.actor) == (interaction.guild_id, interaction.user.id) and await staff(interaction):
+            return True
+        await interaction.response.send_message("Build staff access is required.", ephemeral=True)
+        return False
 
     @discord.ui.button(label="Create season draft")
     async def draft(self, interaction, button):
@@ -85,6 +87,29 @@ class BuildSetup(ScopedAdminView):
             ("Submissions end · ISO UTC", True, None), ("Voting opens · ISO UTC", True, None),
             ("Voting closes · ISO UTC", True, None),
         ], save))
+
+    @discord.ui.button(label="Set draft message minimum")
+    async def message_minimum(self, interaction, button):
+        await interaction.response.defer(ephemeral=True)
+        entries = [(row["theme"], row) for row in await self.repository.local_seasons(self.guild_id)
+                   if row["status"] == "draft"]
+        if not entries:
+            await interaction.edit_original_response(content="Create a local competition draft first.")
+            return
+
+        async def choose(selected, row):
+            if not await staff(selected):
+                await selected.response.send_message("Build staff access is required.", ephemeral=True)
+                return
+            async def save(submitted, minimum):
+                await self.repository.set_message_minimum(self.guild_id, self.actor, row["id"], int(minimum))
+                await submitted.edit_original_response(content="Draft eligibility saved.")
+            await selected.response.send_modal(AdminForm(self, "Draft message eligibility", [
+                ("Minimum server messages", True, str(row["min_server_messages"])),
+            ], save))
+
+        await interaction.edit_original_response(content="Choose a local draft.",
+                                                 view=BuildDraftSelection(interaction, entries, choose))
 
     @discord.ui.button(label="Review season activation")
     async def activate(self, interaction, button):
@@ -156,7 +181,7 @@ class BuildSetup(ScopedAdminView):
                                                  view=BuildSelection(interaction, seasons, choose))
 
 
-    @discord.ui.button(label="Finalize completed voting")
+    @discord.ui.button(label="Finalize completed voting", row=1)
     async def finalize(self, interaction, button):
         await interaction.response.defer(ephemeral=True)
         forum = approved_forum(interaction.guild)
@@ -187,6 +212,35 @@ class BuildSetup(ScopedAdminView):
                                                  view=BuildSelection(interaction, entries, choose))
 
 
+async def verified_messages(guild, member, minimum):
+    """Return a lower bound from readable Discord messages in the member's own guild."""
+    if minimum <= 0 or member.guild.id != guild.id or guild.id not in BETA_TEST_CHANNELS or not guild.me:
+        return 0
+    channels = (*guild.text_channels, *guild.threads)
+    count = 0
+    try:
+        async with asyncio.timeout(40):
+            for channel in channels:
+                bot_permissions = channel.permissions_for(guild.me)
+                member_permissions = channel.permissions_for(member)
+                if not (bot_permissions.view_channel and bot_permissions.read_message_history
+                        and member_permissions.view_channel and member_permissions.read_message_history):
+                    continue
+                if isinstance(channel, discord.Thread) and channel.is_private() and channel.get_member(member.id) is None:
+                    continue
+                try:
+                    async for message in channel.history(limit=1000):
+                        if message.author.id == member.id and not message.webhook_id and not message.is_system():
+                            count += 1
+                            if count >= minimum:
+                                return count
+                except discord.HTTPException:
+                    continue
+    except TimeoutError:
+        pass
+    return count
+
+
 async def submit_core(interaction, caption, images, world_link):
     forum = approved_forum(interaction.guild)
     if forum is None:
@@ -208,11 +262,17 @@ async def submit_core(interaction, caption, images, world_link):
     repository = CoreCompetitions(interaction.client.core_database)
     files = []
     try:
+        minimum = await repository.submission_minimum(interaction.guild_id, forum.id)
+        if minimum is None:
+            raise ValueError("No local competition is accepting submissions here.")
+        count = await verified_messages(interaction.guild, interaction.user, minimum)
+        if count < minimum:
+            raise ValueError("The minimum server message count could not be verified.")
         for attachment in images:
             async with asyncio.timeout(12):
                 files.append(await attachment.to_file())
         entry = await repository.reserve_entry(interaction.guild_id, interaction.user, forum.id, caption[:1000],
-                                               [image.url for image in images], world_link)
+                                               [image.url for image in images], world_link, message_count=count)
         thread = await forum.create_thread(name=f"Build entry {entry}", content=caption[:1000] or "Build entry",
                                            allowed_mentions=discord.AllowedMentions.none(), files=files)
         await repository.confirm_entry(interaction.guild_id, entry, thread.thread.id, thread.message.id)
@@ -236,16 +296,21 @@ async def vote_core(interaction):
         await interaction.edit_original_response(content="No approved local competition ballot is open.")
         return
 
-    async def choose(selected, entry):
+    async def choose(selected, record):
         await selected.response.defer()
         current = approved_forum(selected.guild)
         if current is None or current.id != forum.id:
             await selected.edit_original_response(content="This competition forum is no longer approved.", view=None)
             return
-        await repository.vote(selected.guild_id, selected.user, entry, current.id)
+        count = await verified_messages(selected.guild, selected.user, record["min_server_messages"])
+        try:
+            await repository.vote(selected.guild_id, selected.user, record["id"], current.id, message_count=count)
+        except ValueError as error:
+            await selected.edit_original_response(content=str(error), view=None)
+            return
         await selected.edit_original_response(content="Your vote was recorded privately.", view=None)
 
     await interaction.edit_original_response(
         content="Choose an entry. Selecting again replaces your vote for that competition.",
-        view=BuildSelection(interaction, [(f'{row["theme"]} · Entry {row["id"]}', row["id"]) for row in records], choose),
+        view=BuildSelection(interaction, [(f'{row["theme"]} · Entry {row["id"]}', row) for row in records], choose),
     )

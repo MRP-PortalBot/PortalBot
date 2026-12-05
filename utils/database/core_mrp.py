@@ -73,7 +73,7 @@ class CoreMRP:
         if snowflake(discord_guild_id) != BETA_GUILD:
             return ()
         return await self._database.fetch(f"""
-            SELECT a.id,a.name,a.status,a.submitted_at FROM realm_listing_applications a
+            SELECT a.id,a.name,a.status,a.submitted_at,a.applicant_id,a.listing_id FROM realm_listing_applications a
             JOIN mrp_guild mg ON mg.guild_id=a.guild_id AND mg.singleton=1
             WHERE {MRP_OWNER_FILTER} ORDER BY a.submitted_at DESC,a.id DESC
             """, MRP_OWNER_PARAMS)
@@ -151,9 +151,14 @@ class CoreMRP:
 
         return await self._database.transaction(operation)
 
-    async def provision(self, discord_guild_id, actor, application_id, *, channel_id=None):
+    async def provision(self, discord_guild_id, actor, application_id, *, channel_id=None, role_id=None, expected_applicant=None):
         if discord_guild_id != BETA_GUILD:
             raise PermissionError("Provisioning is restricted to the approved MRP guild.")
+
+        if (channel_id is None) != (role_id is None):
+            raise ValueError("Provisioning requires both the approved channel and operator role.")
+        if channel_id is not None:
+            channel_id, role_id = map(snowflake, (channel_id, role_id))
 
         def operation(conn):
             permits = rows(conn, "SELECT tier FROM platform_permits WHERE discord_id=%s FOR UPDATE", (actor,))
@@ -170,6 +175,8 @@ class CoreMRP:
             expected = {"approved", "accepted"} if channel_id is None else {"beta_provisioning"}
             if app["status"] not in expected or not 0 < (app["applicant_id"] or 0) < SYNTHETIC_ID_START:
                 raise ValueError("The application is not eligible for provisioning.")
+            if expected_applicant is not None and app["applicant_id"] != expected_applicant:
+                raise ValueError("The application owner changed. Reopen provisioning.")
             if channel_id is None:
                 rows(conn, "UPDATE realm_listing_applications SET status='beta_provisioning' WHERE id=%s", (application_id,))
                 return app
@@ -177,8 +184,8 @@ class CoreMRP:
                 VALUES(%s,%s,%s,%s,%s,%s)""", (app["guild_id"], app["applicant_id"], app["applicant_name"],
                                                 app["name"], app["emoji"], app["details"]))
             listing = rows(conn, "SELECT LAST_INSERT_ID() AS id")[0]["id"]
-            rows(conn, "INSERT INTO realm_listing_operators(guild_id,listing_id,channel_id) VALUES(%s,%s,%s)",
-                 (app["guild_id"], listing, snowflake(channel_id)))
+            rows(conn, "INSERT INTO realm_listing_operators(guild_id,listing_id,channel_id,role_id) VALUES(%s,%s,%s,%s)",
+                 (app["guild_id"], listing, channel_id, role_id))
             rows(conn, "UPDATE realm_listing_applications SET status='provisioned',listing_id=%s WHERE id=%s",
                  (listing, application_id))
             rows(conn, """INSERT INTO audit_events(guild_id,actor_id,category,action,target_key,occurred_at)
@@ -186,6 +193,19 @@ class CoreMRP:
             return listing
 
         return await self._database.transaction(operation)
+
+    async def operator_channel(self, discord_guild_id, channel_id):
+        if discord_guild_id != BETA_GUILD:
+            return None
+        found = await self._database.fetch(f"""SELECT l.owner_discord_id,l.emoji,o.role_id
+            FROM realm_listing_operators o JOIN realm_listings l
+              ON l.guild_id=o.guild_id AND l.id=o.listing_id
+            JOIN mrp_guild mg ON mg.singleton=1 AND mg.guild_id=l.guild_id
+            WHERE {MRP_OWNER_FILTER} AND l.archived=0 AND o.channel_id=%s AND o.role_id IS NOT NULL
+              AND EXISTS (SELECT 1 FROM audit_events a WHERE a.guild_id=l.guild_id AND a.category='mrp'
+                AND a.action='beta_provision' AND a.target_key=CAST(l.id AS CHAR))
+            """, (*MRP_OWNER_PARAMS, snowflake(channel_id)))
+        return found[0] if len(found) == 1 else None
 
     async def moderation_search(self, discord_guild_id, term):
         if snowflake(discord_guild_id) != BETA_GUILD or not 2 <= len(term.strip()) <= 255:

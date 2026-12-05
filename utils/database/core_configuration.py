@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import json
+import os
 
 from .core_beta import rows
 
@@ -52,6 +53,16 @@ ROUTES = {
     "member_log": "member_log", "server_log": "server_log",
 }
 BRANDING_FIELDS = frozenset({"author_name", "author_icon", "color", "thumbnail", "footer_text", "footer_icon", "banner"})
+
+
+def approved_build_forum_id(guild_id):
+    if guild_id not in BETA_TEST_CHANNELS:
+        return None
+    try:
+        configured = json.loads(os.getenv("PORTALBOT_BETA_BUILD_FORUMS", "{}"))
+        return snowflake(configured.get(str(guild_id)))
+    except (ValueError, TypeError, AttributeError):
+        return None
 
 
 def snowflake(value):
@@ -193,8 +204,10 @@ class CoreConfiguration:
         elif category == "channels" and field == "blocked_channels":
             table, key = "level_settings", "blocked_channels"
         elif category == "channels" and field in ROUTES:
-            if value not in (None, BETA_TEST_CHANNELS[guild_id]):
-                raise ValueError("Choose the authorized Beta test channel.")
+            destination = (approved_build_forum_id(guild_id) if field == "submission_forum_id"
+                           else BETA_TEST_CHANNELS[guild_id])
+            if value not in (None, destination):
+                raise ValueError("Choose the authorized Beta destination.")
             table, key, scope_name, scope_value = "guild_routes", "channel_id", "route", ROUTES[field]
         elif category == "roles" and field in ROLE_ROUTES:
             if value is not None:

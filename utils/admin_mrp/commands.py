@@ -28,9 +28,7 @@ class MRPGroup(app_commands.Group):
     @app_commands.command(name="nickname", description="Append a realm channel's suffix to a nickname.")
     @has_admin_level(1)
     async def nickname(self, interaction: discord.Interaction, user: discord.Member, channel: discord.TextChannel):
-        if getattr(interaction.client, "core_database", None):
-            await interaction.response.send_message("Realm operator channel assignments are unavailable in Beta.", ephemeral=True)
-            return
+        core = getattr(interaction.client, "core_database", None)
         guild = interaction.guild
         bot_member = guild.me
         if (user.guild.id != guild.id or channel.guild.id != guild.id or bot_member is None
@@ -39,8 +37,19 @@ class MRPGroup(app_commands.Group):
             await interaction.response.send_message("PortalBot cannot change this member's nickname.", ephemeral=True)
             return
         emoji = channel.name.rsplit("-", 1)[-1]
+        if core:
+            from .core_operations import approved_category
+
+            category = approved_category(guild)
+            listing = await CoreMRP(core).operator_channel(guild.id, channel.id)
+            if (category is None or channel.category_id != category.id or not listing
+                    or not await interaction.client.core_module_enabled(guild.id, "realm_profiles")
+                    or not guild.get_role(listing["role_id"]) or not listing["emoji"]):
+                await interaction.response.send_message("An approved Beta operator channel with a Realm emoji is required.", ephemeral=True)
+                return
+            emoji = listing["emoji"]
         try:
-            await user.edit(nick=f"{user.display_name} {emoji}")
+            await user.edit(nick=f"{user.display_name[:max(0, 31-len(emoji))]} {emoji}"[:32])
         except discord.HTTPException:
             await interaction.response.send_message("Discord rejected the nickname change.", ephemeral=True)
             return
