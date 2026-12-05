@@ -586,16 +586,6 @@ class CoreMinecraft:
             (self.guild_id, BETA_MINECRAFT_CHANNELS[self.guild_id], kind, key))
         return found[0]["pending_since"] if found else None
 
-    async def panel_for_message(self, message_id):
-        found = await self.database.fetch("""
-            SELECT p.connection_id FROM realm_publications p JOIN realm_publications c
-              ON c.guild_id=p.guild_id AND c.connection_id=p.connection_id AND c.kind='panel'
-            WHERE p.guild_id=%s AND p.channel_id=%s AND p.message_id=%s AND p.kind='panel'
-              AND p.state='published' AND c.state='configuration' AND c.publication_key LIKE 'config:panel:%%'
-              AND JSON_EXTRACT(c.details,'$.enabled')=JSON_EXTRACT('true','$')
-        """, (self.guild_id, BETA_MINECRAFT_CHANNELS[self.guild_id], snowflake(message_id)))
-        return found[0]["connection_id"] if found else None
-
     async def published_message(self, kind, key):
         found = await self.database.fetch("""SELECT kind,publication_key,message_id,signature FROM realm_publications
             WHERE guild_id=%s AND channel_id=%s AND kind=%s AND publication_key=%s AND state='published'""",

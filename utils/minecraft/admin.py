@@ -327,11 +327,22 @@ class MinecraftAdminView(ScopedAdminView):
         async def apply(confirmed):
             await confirmed.response.defer()
             if settings["enabled"]:
-                await self.runtime.publications.channel(self.guild_id)
+                channel = await self.runtime.publications.channel(self.guild_id)
                 if not await self.runtime.bot.core_module_enabled(self.guild_id, "minecraft"):
                     raise ValueError("Enable the Minecraft module before activating a publication.")
-            await self.repo.publication_config(self.actor, kind, identifier, settings, confirm=True)
-            await confirmed.edit_original_response(content="Publication settings applied.", view=None)
+            notice = "Publication settings applied."
+            if kind == "panel" and settings["enabled"]:
+                selected = next((row for row in await self.repo.connections() if row["id"] == identifier), None)
+                if selected is None:
+                    raise ValueError("This Realm connection is unavailable.")
+                async with self.runtime.publications.lock:
+                    await self.repo.publication_config(self.actor, kind, identifier, settings, confirm=True)
+                    message_id = await self.runtime.publications.enable_status_panel(self.repo, channel, selected)
+                if not message_id:
+                    notice = "Panel enabled. An earlier send is still awaiting verification."
+            else:
+                await self.repo.publication_config(self.actor, kind, identifier, settings, confirm=True)
+            await confirmed.edit_original_response(content=notice, view=None)
 
         action = "Activate" if settings["enabled"] else "Pause"
         await interaction.edit_original_response(

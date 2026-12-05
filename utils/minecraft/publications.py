@@ -28,47 +28,6 @@ def signature_for(*parts):
     return sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
 
 
-class PanelControls(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    async def resolve(self, interaction):
-        if (BETA_MINECRAFT_CHANNELS.get(interaction.guild_id) != interaction.channel_id
-                or not await interaction.client.core_module_enabled(interaction.guild_id, "minecraft")):
-            await interaction.response.send_message("Minecraft is unavailable here.", ephemeral=True)
-            return None
-        repo = CoreMinecraft(interaction.client.core_database, interaction.guild_id)
-        identifier = await repo.panel_for_message(interaction.message.id)
-        if identifier is None:
-            await interaction.response.send_message("This status panel is no longer active.", ephemeral=True)
-        return identifier
-
-    @discord.ui.button(label="Players", custom_id="portalbot:minecraft:panel:players:v2")
-    async def players(self, interaction, button):
-        identifier = await self.resolve(interaction)
-        if identifier is not None:
-            group = interaction.client.tree.get_command("minecraft", guild=discord.Object(id=interaction.guild_id))
-            await group.players.callback(group, interaction, str(identifier))
-
-    @discord.ui.button(label="Refresh", custom_id="portalbot:minecraft:panel:refresh:v2")
-    async def refresh(self, interaction, button):
-        identifier = await self.resolve(interaction)
-        if identifier is not None:
-            group = interaction.client.tree.get_command("minecraft", guild=discord.Object(id=interaction.guild_id))
-            await group.refresh.callback(group, interaction, str(identifier))
-
-    @discord.ui.button(label="Minecraft commands", custom_id="portalbot:minecraft:help:v1")
-    async def help(self, interaction, button):
-        if (BETA_MINECRAFT_CHANNELS.get(interaction.guild_id) != interaction.channel_id
-                or not await interaction.client.core_module_enabled(interaction.guild_id, "minecraft")):
-            await interaction.response.send_message("Minecraft is unavailable here.", ephemeral=True)
-            return
-        await interaction.response.send_message(
-            "Use /minecraft players, /minecraft timeline, or /minecraft leaderboard. Choose a Realm in the connection field.",
-            ephemeral=True,
-        )
-
-
 class LeaderboardBrowse(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
@@ -132,13 +91,13 @@ class MinecraftPublications:
             raise ValueError("Bot cannot publish to the approved Beta channel")
         return channel
 
-    async def needs_update(self, repo, channel, kind, key, signature):
+    async def needs_update(self, repo, channel, kind, key, signature, *, verify=False):
         record = await repo.published_message(kind, key)
         if not record or not record["message_id"]:
             return True
         identifier = (repo.guild_id, record["message_id"])
         now = time.monotonic()
-        if now - self.checked.get(identifier, float("-inf")) >= 1800:
+        if verify or now - self.checked.get(identifier, float("-inf")) >= 1800:
             self.checked = {item: stamp for item, stamp in self.checked.items() if now - stamp < 1800}
             try:
                 message = await channel.fetch_message(record["message_id"])
@@ -147,28 +106,31 @@ class MinecraftPublications:
             except discord.NotFound as error:
                 if error.code != 10008:
                     raise
+                self.checked.pop(identifier, None)
                 await repo.mark_missing_publication(self.bot.user.id, record)
                 return True
             self.checked[identifier] = now
         return record["signature"] != signature
 
-    async def deliver(self, repo, channel, kind, key, connection, *, embed=None, file=None, day=None, view=None, mention=None, signature=None):
+    async def deliver(self, repo, channel, kind, key, connection, *, embed=None, file=None, day=None, view=None, mention=None, signature=None, verify=False):
         if channel.id != BETA_MINECRAFT_CHANNELS[repo.guild_id] or channel.guild.id != repo.guild_id:
             raise ValueError("Publication destination is outside the Beta policy")
         signature = signature or signature_for("captain-parity-v1", embed.to_dict() if embed else None)
-        if not await self.needs_update(repo, channel, kind, key, signature):
-            return
+        if not await self.needs_update(repo, channel, kind, key, signature, verify=verify):
+            record = await repo.published_message(kind, key)
+            return record["message_id"] if record else None
         identity = sha256(f"{repo.guild_id}:{kind}:{key}".encode()).hexdigest()
-        nonce = identity[:24]
+        legacy_nonce = identity[:24]
         marker = "PortalBot ref " + identity[:16]
         created, message_id = await repo.reserve_publication(kind, key, connection, day)
+        pending = await repo.pending_publication(kind, key) if message_id is None else None
+        nonce = sha256(f"{identity}:{pending.isoformat()}".encode()).hexdigest()[:24] if pending else legacy_nonce
         if not created and message_id is None:
-            pending = await repo.pending_publication(kind, key)
             if pending is not None and datetime.now(UTC) - pending.replace(tzinfo=UTC) > timedelta(seconds=30):
                 try:
                     matches = [message.id async for message in channel.history(limit=200, after=pending.replace(tzinfo=UTC))
                                if message.author.id == self.bot.application_id and
-                               (str(message.nonce or "") == nonce or
+                               (str(message.nonce or "") in {nonce, legacy_nonce} or
                                 any((part.footer.text or "").endswith(marker) for part in message.embeds))]
                 except discord.HTTPException:
                     matches = []
@@ -176,18 +138,46 @@ class MinecraftPublications:
                     message_id = matches[0]
                     await repo.finish_publication(kind, key, message_id)
         if message_id:
-            await channel.get_partial_message(message_id).edit(
-                embed=embed, attachments=[file] if file else [], view=view, allowed_mentions=discord.AllowedMentions.none(),
-            )
+            options = {"content": None} if kind == "panel" and key.startswith("panel:") else {}
+            try:
+                await channel.get_partial_message(message_id).edit(
+                    embed=embed, attachments=[file] if file else [], view=view,
+                    allowed_mentions=discord.AllowedMentions.none(), **options,
+                )
+            except discord.NotFound as error:
+                if kind != "panel" or error.code != 10008:
+                    raise
+                record = {"kind": kind, "publication_key": key, "message_id": message_id}
+                self.checked.pop((repo.guild_id, message_id), None)
+                await repo.mark_missing_publication(self.bot.user.id, record)
+                return await self.deliver(repo, channel, kind, key, connection, embed=embed, day=day,
+                                          view=view, signature=signature)
         elif created:
             options = {"file": file} if file else {}
             allowed = discord.AllowedMentions(everyone=False, roles=False, users=[mention] if mention else False,
                                               replied_user=False)
             message = await channel.send(content=mention.mention if mention else None, embed=embed, view=view,
                                          allowed_mentions=allowed, nonce=nonce, **options)
-            await repo.finish_publication(kind, key, message.id)
-        if created or message_id:
+            message_id = message.id
+            await repo.finish_publication(kind, key, message_id)
+        if message_id:
             await repo.record_publication_signature(kind, key, signature)
+        return message_id
+
+    async def publish_status_panel(self, repo, channel, selected, title, *, verify=False):
+        embed = await stored_panel(repo, channel.guild, selected, title)
+        return await self.deliver(
+            repo, channel, "panel", f'panel:{selected["id"]}', selected["id"], embed=embed,
+            signature=signature_for("status-panel-no-controls-v1", embed.to_dict()), verify=verify,
+        )
+
+    async def enable_status_panel(self, repo, channel, selected):
+        config = CoreConfiguration(repo.database)
+        branding = await config.branding(repo.guild_id, "minecraft")
+        prefs = await config.preferences(repo.guild_id)
+        settings = await repo.publication_options("panel", selected["id"])
+        title = settings.get("title") or branding.get("author_name") or prefs.get("display_name") or channel.guild.name
+        return await self.publish_status_panel(repo, channel, selected, title, verify=True)
 
     async def update(self, guild_id, *, force=False, lane=None):
         if lane is None:
@@ -228,8 +218,7 @@ class MinecraftPublications:
                         embed = await self.render_metrics(repo, identifier, title)
                         await self.deliver(repo, channel, "panel", key, identifier, embed=embed)
                     elif kind == "panel" and selected:
-                        embed = await stored_panel(repo, channel.guild, selected, title)
-                        await self.deliver(repo, channel, kind, key, identifier, embed=embed, view=PanelControls())
+                        await self.publish_status_panel(repo, channel, selected, title, verify=force)
                     elif kind == "timeline":
                         days = [today]
                         if after_daily_time:

@@ -479,11 +479,11 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
             async with runtime.publications.lock:
                 await repo.publication_config(confirmed.user.id, "panel", selected["id"],
                     existing | {"enabled": enabled}, expected=existing)
-                if not enabled:
+                if enabled:
+                    message_id = await runtime.publications.enable_status_panel(repo, channel, selected)
+                else:
                     key = f'panel:{selected["id"]}'
-                    candidates = await repo.repair_candidates()
-                    record = next((row for row in candidates if row["kind"] == "panel"
-                                   and row["publication_key"] == key), None)
+                    record = await repo.published_message("panel", key)
                     if record:
                         try:
                             message = await channel.fetch_message(record["message_id"])
@@ -496,9 +496,11 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
                         except discord.HTTPException:
                             raise ValueError("The panel is paused. Discord could not remove the old message.") from None
                         await repo.mark_missing_publication(confirmed.user.id, record)
+            notice = "Panel disabled."
             if enabled:
-                await runtime.publications.update(confirmed.guild_id, force=True)
-            await confirmed.edit_original_response(content="Panel enabled." if enabled else "Panel disabled.", view=None)
+                notice = ("Panel enabled and visible in the approved channel." if message_id
+                          else "Panel enabled. An earlier send is still awaiting verification.")
+            await confirmed.edit_original_response(content=notice, view=None)
 
         action = "Enable" if enabled else "Disable and remove"
         await interaction.edit_original_response(

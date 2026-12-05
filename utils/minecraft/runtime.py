@@ -51,9 +51,8 @@ class MinecraftRuntime:
         self.task = None
 
     def start(self):
-        from .publications import LeaderboardBrowse, PanelControls
+        from .publications import LeaderboardBrowse
 
-        self.bot.add_view(PanelControls())
         self.bot.add_view(LeaderboardBrowse())
         self.task = asyncio.create_task(self.publications.run())
         self.collector = asyncio.create_task(self.sample())
