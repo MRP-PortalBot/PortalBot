@@ -67,6 +67,36 @@ class LevelingOptions(ScopedAdminView):
 
         await interaction.response.send_modal(RewardBulkModal(self, upload=True))
 
+    @discord.ui.button(label="Auto rainbow colors", row=4)
+    async def rainbow(self, interaction, button):
+        from .bulk_rewards import reapply_reward_colors, reward_edit_locks
+        import asyncio
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        current = await self.repository.earning_options(self.guild_id)
+        enabled = not current.get("reward_rainbow", False)
+
+        async def apply(confirmed):
+            await confirmed.response.defer()
+            async with reward_edit_locks.setdefault(self.guild_id, asyncio.Lock()):
+                latest = await self.repository.earning_options(self.guild_id)
+                if bool(latest.get("reward_rainbow")) == enabled:
+                    raise ValueError("The rainbow setting changed. Reopen the settings.")
+                await self.repository.update_earning(self.guild_id, self.actor, reward_rainbow=enabled)
+                result = await reapply_reward_colors(confirmed, self.repository)
+            await confirmed.edit_original_response(content=f"Auto rainbow {'enabled' if enabled else 'paused'}.{result}", view=None)
+
+        action = "Enable automatic rainbow and recolor approved reward roles now?" if enabled else "Pause automatic rainbow colors?"
+        await interaction.edit_original_response(content=action, view=ConfirmOperation(interaction, apply))
+
+    async def save_reward(self, interaction, *args, **kwargs):
+        from .bulk_rewards import reapply_reward_colors, reward_edit_locks
+        import asyncio
+
+        async with reward_edit_locks.setdefault(self.guild_id, asyncio.Lock()):
+            await self.repository.update_reward_binding(self.guild_id, self.actor, *args, **kwargs)
+            return await reapply_reward_colors(interaction, self.repository)
+
     @discord.ui.button(label="Current reward roles")
     async def rewards(self, interaction, button):
         from utils.minecraft.admin import PagedSelection
@@ -82,9 +112,9 @@ class LevelingOptions(ScopedAdminView):
                     raise ValueError("Choose edit or remove.")
                 async def confirm(confirmed):
                     await confirmed.response.defer()
-                    await self.repository.update_reward_binding(self.guild_id, self.actor, row["role_id"],
+                    result = await self.save_reward(confirmed, row["role_id"],
                                                                 int(threshold), name, previous=row, remove=operation=="remove")
-                    await confirmed.edit_original_response(content="Reward definition updated. Discord roles were not changed.", view=None)
+                    await confirmed.edit_original_response(content=f"Reward definition updated.{result}", view=None)
                 await submitted.edit_original_response(content="Confirm the reward definition change?",
                                                        view=ConfirmOperation(submitted, confirm))
             await chosen.response.send_modal(AdminForm(self, "Edit reward definition", [
@@ -108,8 +138,8 @@ class LevelingOptions(ScopedAdminView):
             level = int(threshold)
             async def confirm(confirmed):
                 await confirmed.response.defer()
-                await self.repository.update_reward_binding(self.guild_id, self.actor, role.id, level, name)
-                await confirmed.edit_original_response(content="Reward definition saved. Discord roles were not changed.", view=None)
+                result = await self.save_reward(confirmed, role.id, level, name)
+                await confirmed.edit_original_response(content=f"Reward definition saved.{result}", view=None)
             await submitted.edit_original_response(content=f"Add reward definition for level {level}?",
                                                    view=ConfirmOperation(submitted, confirm))
         await interaction.response.send_modal(AdminForm(self, "New reward definition", [

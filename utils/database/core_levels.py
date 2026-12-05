@@ -125,7 +125,7 @@ class CoreLevels:
                                                        reward_level_xp(row["threshold"]))
         return sorted(bindings, key=lambda row: (row["xp"], row["role_id"]))
 
-    async def add_reward_batch(self, guild_id, actor, entries):
+    async def add_reward_batch(self, guild_id, actor, entries, *, rainbow=None, created_roles=()):
         guild_id, actor = map(snowflake, (guild_id, actor))
         if guild_id not in BETA_TEST_CHANNELS or actor >= SYNTHETIC_ID_START:
             raise PermissionError("Leveling is outside approved Beta.")
@@ -151,7 +151,11 @@ class CoreLevels:
                      (guild_id, snowflake(role_id), level, name))
                 targets[key] = xp
                 added += 1
-            if added:
+            if rainbow is not None:
+                policy["reward_rainbow"] = rainbow
+            if created_roles:
+                policy["created_reward_roles"] = sorted(set(policy.get("created_reward_roles", ())) | set(created_roles))
+            if added or rainbow is not None:
                 rows(conn, """INSERT INTO level_settings(guild_id,earning_policy) VALUES(%s,%s)
                     ON DUPLICATE KEY UPDATE earning_policy=VALUES(earning_policy)""", (guild_id, json.dumps(policy)))
                 rows(conn, """INSERT INTO audit_events(guild_id,actor_id,category,action,target_key,current_value,occurred_at)

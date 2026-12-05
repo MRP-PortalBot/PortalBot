@@ -9,7 +9,7 @@ import discord
 
 from utils.database.core_levels import CoreLevels
 from utils.minecraft.admin import ConfirmOperation
-from .rewards import safe_reward_role
+from .rewards import approved_reward_roles, safe_reward_role
 
 
 def parse_rewards(text):
@@ -42,32 +42,71 @@ def creation_approved(guild_id):
     return str(guild_id) in {value.strip() for value in os.getenv("PORTALBOT_BETA_LEVEL_ROLE_CREATION_GUILDS", "").split(",")}
 
 
+reward_edit_locks = {}
+
+
+def gradient_plan(plan):
+    unique = {}
+    for name, xp, role in sorted(plan, key=lambda row: (row[1], row[0].casefold(), row[2] or 0)):
+        unique.setdefault(role if role is not None else name, (name, xp, role))
+    return list(unique.values())
+
+
 def rainbow_colors(plan):
-    ordered = sorted(plan, key=lambda row: (row[1], row[0].casefold()))
     colors = {}
-    for index, (name, _, _) in enumerate(ordered):
+    ordered = gradient_plan(plan)
+    for index, (name, _, role) in enumerate(ordered):
         hue = 0.78 * index / max(1, len(ordered) - 1)
         rgb = (round(channel * 255) for channel in hsv_to_rgb(hue, 0.8, 0.95))
-        colors[name] = discord.Color.from_rgb(*rgb)
+        colors[role if role is not None else name] = discord.Color.from_rgb(*rgb)
     return colors
 
 
+async def reapply_reward_colors(interaction, repo):
+    guild = interaction.guild
+    settings = await repo.earning_options(guild.id)
+    if not settings.get("reward_rainbow"):
+        return ""
+    records = await repo.reward_bindings(guild.id)
+    plan = [(row["role_name"] or str(row["role_id"]), row["xp"], row["role_id"]) for row in records]
+    colors = rainbow_colors(plan)
+    approved = approved_reward_roles(guild.id)
+    if creation_approved(guild.id):
+        approved.update(settings.get("created_reward_roles", ()))
+    conflicts = await repo.delegated_reward_conflicts(guild.id)
+    changed = skipped = 0
+    for role_id, color in colors.items():
+        role = guild.get_role(role_id)
+        if (role_id not in approved or role_id in conflicts or not safe_reward_role(guild, role)
+                or interaction.user.id != guild.owner_id and role >= interaction.user.top_role):
+            skipped += 1
+            continue
+        if role.color != color:
+            try:
+                await role.edit(color=color, reason=f"PortalBot reward gradient by {interaction.user.id}")
+            except discord.HTTPException:
+                skipped += 1
+            else:
+                changed += 1
+    return f" Rainbow updated {changed} roles; {skipped} roles were unavailable or unapproved."
+
+
 class RewardImportPreview(ConfirmOperation):
-    def __init__(self, interaction, plan, apply):
+    def __init__(self, interaction, plan, apply, *, enabled):
         super().__init__(interaction, self.apply)
-        self.plan = plan
+        self.plan = gradient_plan(plan)
         self.colors = rainbow_colors(plan)
         self.save = apply
-        self.use_rainbow = False
+        self.use_rainbow = enabled
         self.hold = False
-        self.rainbow.disabled = all(role is not None for _, _, role in plan)
+        self.rainbow.label = "Rainbow colors: On" if enabled else "Rainbow colors: Off"
 
     def embed(self):
         lines = []
         for name, xp, role in sorted(self.plan, key=lambda row: (row[1], row[0].casefold())):
             action = "Existing role" if role else "Create role"
-            if role is None and self.use_rainbow:
-                action += f" · `{self.colors[name]}`"
+            if self.use_rainbow:
+                action += f" · `{self.colors[role if role is not None else name]}`"
             lines.append(f"{discord.utils.escape_markdown(name)} · {xp:,} XP · {action}")
         embed = discord.Embed(title="Review leveling rewards", description="\n".join(lines)[:4096])
         if self.hold:
@@ -75,7 +114,7 @@ class RewardImportPreview(ConfirmOperation):
         return embed
 
     async def apply(self, interaction):
-        await self.save(interaction, self.colors if self.use_rainbow else {})
+        await self.save(interaction, self.use_rainbow, self.colors if self.use_rainbow else {})
 
     @discord.ui.button(label="Rainbow colors: Off")
     async def rainbow(self, interaction, button):
@@ -86,7 +125,6 @@ class RewardImportPreview(ConfirmOperation):
 
 
 class RewardBulkModal(discord.ui.Modal, title="Import leveling rewards"):
-    locks = {}
 
     def __init__(self, parent, *, upload):
         super().__init__()
@@ -140,33 +178,45 @@ class RewardBulkModal(discord.ui.Modal, title="Import leveling rewards"):
         baseline = await repo.reward_bindings(interaction.guild_id)
         missing = any(role is None for _, _, role in plan)
 
-        async def apply(confirmed, colors):
+        current_policy = await repo.earning_options(interaction.guild_id)
+        previous_rainbow = bool(current_policy.get("reward_rainbow"))
+        full_plan = plan + [(row["role_name"] or str(row["role_id"]), row["xp"], row["role_id"]) for row in baseline]
+
+        async def apply(confirmed, rainbow, colors):
             await confirmed.response.defer()
             guild_id = confirmed.guild_id
-            async with self.locks.setdefault(guild_id, asyncio.Lock()):
+            async with reward_edit_locks.setdefault(guild_id, asyncio.Lock()):
                 if await repo.reward_bindings(guild_id) != baseline or self.plan(confirmed, entries) != plan:
                     raise ValueError("Roles or reward bindings changed. Preview the list again.")
                 if missing and not creation_approved(guild_id):
                     raise ValueError("Creating reward roles requires Beta approval for this guild.")
+                current = await repo.earning_options(guild_id)
+                if bool(current.get("reward_rainbow")) != previous_rainbow:
+                    raise ValueError("Rainbow settings changed. Preview the list again.")
                 resolved = []
+                created_roles = []
                 try:
                     for name, xp, role in plan:
                         if role is None:
                             created = await confirmed.guild.create_role(name=name, permissions=discord.Permissions.none(),
                                 color=colors.get(name, discord.Color.default()), reason=f"PortalBot approved leveling CSV by {confirmed.user.id}")
                             role = created.id
+                            created_roles.append(role)
                         resolved.append((role, name, xp))
                 except discord.HTTPException:
                     await confirmed.edit_original_response(
                         content="Discord stopped role creation. Review the server roles, then upload again to reuse any roles already created.",
                         view=None)
                     return
-                count = await repo.add_reward_batch(guild_id, confirmed.user.id, resolved)
+                count = await repo.add_reward_batch(guild_id, confirmed.user.id, resolved,
+                                                    rainbow=rainbow, created_roles=created_roles)
+                result = await reapply_reward_colors(confirmed, repo)
                 await confirmed.edit_original_response(
-                    content=f"Saved {count} reward bindings. Role assignment requires separate delivery approval.", view=None)
+                    content=f"Saved {count} reward bindings. Role assignment requires separate delivery approval.{result}",
+                    embed=None, view=None)
 
         held = missing and not creation_approved(interaction.guild_id)
-        preview = RewardImportPreview(interaction, plan, apply)
+        preview = RewardImportPreview(interaction, full_plan, apply, enabled=previous_rainbow)
         embed = preview.embed()
         if held:
             preview.confirm.disabled = True
