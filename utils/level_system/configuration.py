@@ -103,3 +103,41 @@ class LevelingOptions(ScopedAdminView):
         await interaction.response.send_modal(AdminForm(self, "New reward definition", [
             ("Reward level", True, None), ("Rank name", True, role.name[:100]),
         ], save))
+
+    @discord.ui.button(label="Reward delivery", row=3)
+    async def reward_delivery(self, interaction, button):
+        from .rewards import approved_reward_roles
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        enabled = not self.settings.get("reward_delivery", False)
+        if enabled and not approved_reward_roles(self.guild_id):
+            await interaction.edit_original_response(content="Reward delivery is held. No Beta reward roles are approved for this server.")
+            return
+        await self.review(interaction, ("Enable approved reward delivery on future level-ups and configured audits?"
+                                        if enabled else "Pause automatic Discord role changes?"),
+                          reward_delivery=enabled)
+
+    @discord.ui.button(label="Preview reconciliation", row=3)
+    async def reconcile(self, interaction, button):
+        from .rewards import LevelRewards
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        service = await LevelRewards.for_guild(interaction.client.core_database, interaction.guild)
+        if service is None:
+            await interaction.edit_original_response(content="Reward delivery is paused or approved assignable roles are unavailable.")
+            return
+        count, _ = await service.reconcile()
+        if not count:
+            await interaction.edit_original_response(content="No current members need role changes.")
+            return
+
+        async def apply(confirmed):
+            await confirmed.response.defer()
+            current = await LevelRewards.for_guild(confirmed.client.core_database, confirmed.guild)
+            if current is None:
+                raise ValueError("Reward delivery is no longer available.")
+            changed, failures = await current.reconcile(apply=True)
+            await confirmed.edit_original_response(content=f"Reconciled {changed} members; {failures} were blocked by Discord.", view=None)
+
+        await interaction.edit_original_response(content=f"{count} members need a change to approved reward roles.",
+                                                 view=ConfirmOperation(interaction, apply))

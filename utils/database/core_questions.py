@@ -70,6 +70,49 @@ class CoreQuestions:
 
         await self._database.transaction(operation)
 
+    async def repost_source(self, guild_id, day):
+        if guild_id not in BETA_TEST_CHANNELS:
+            return None
+        result = await self._database.fetch("""SELECT p.message_id
+            FROM daily_question_posts p WHERE p.guild_id=%s AND p.local_date=%s AND p.message_id>0
+            AND NOT EXISTS (SELECT 1 FROM audit_events a WHERE a.guild_id=p.guild_id
+                AND a.category='daily_questions' AND a.action='repost_reserved' AND a.target_key=%s)""",
+            (guild_id, day, day.isoformat()))
+        return result[0]["message_id"] if result else None
+
+    async def claim_repost(self, guild_id, day, actor=None):
+        if guild_id not in BETA_TEST_CHANNELS:
+            return None
+
+        def operation(conn):
+            route = rows(conn, """
+                SELECT g.guild_id FROM guild_preferences g
+                JOIN guild_routes r ON r.guild_id=g.guild_id AND r.route='daily_questions.post'
+                JOIN guild_modules m ON m.guild_id=g.guild_id AND m.module='daily_questions'
+                WHERE g.guild_id=%s AND g.setup_step>=6 AND m.enabled=1 AND r.channel_id=%s FOR UPDATE
+                """, (guild_id, BETA_TEST_CHANNELS[guild_id]))
+            if not route:
+                return None
+            question = rows(conn, """SELECT p.message_id,q.id,q.body,q.display_order
+                FROM daily_question_posts p JOIN questions q ON q.id=p.question_id
+                WHERE p.guild_id=%s AND p.local_date=%s AND p.message_id>0 FOR UPDATE""", (guild_id, day))
+            key = day.isoformat()
+            if not question or rows(conn, """SELECT 1 FROM audit_events
+                WHERE guild_id=%s AND category='daily_questions' AND action='repost_reserved' AND target_key=%s""",
+                (guild_id, key)):
+                return None
+            rows(conn, """INSERT INTO audit_events(guild_id,actor_id,category,action,target_key,occurred_at)
+                VALUES(%s,%s,'daily_questions','repost_reserved',%s,UTC_TIMESTAMP(6))""", (guild_id, actor, key))
+            return question[0]
+
+        return await self._database.transaction(operation)
+
+    async def confirm_repost(self, guild_id, day, previous, message_id):
+        if guild_id in BETA_TEST_CHANNELS:
+            await self._database.transaction(lambda conn: rows(conn, """UPDATE daily_question_posts
+                SET message_id=%s WHERE guild_id=%s AND local_date=%s AND message_id=%s""",
+                (snowflake(message_id), guild_id, day, previous)))
+
     async def toggle_vote(self, guild_id, channel_id, message_id, voter_id, vote_type):
         guild_id, channel_id, message_id, voter_id = map(snowflake, (guild_id, channel_id, message_id, voter_id))
         if (BETA_TEST_CHANNELS.get(guild_id) != channel_id
@@ -111,6 +154,35 @@ class CoreQuestions:
             INSERT INTO question_suggestions(guild_id,submitter_id,submitter_name,body,status,submitted_at)
             VALUES(%s,%s,%s,%s,'pending',UTC_TIMESTAMP(6))
         """, (guild_id, actor, display_name[:255], body)))
+
+    async def suggestions(self, guild_id):
+        if guild_id not in BETA_TEST_CHANNELS:
+            return []
+        return await self._database.fetch("""SELECT id,body FROM question_suggestions
+            WHERE guild_id=%s AND status='pending' ORDER BY id LIMIT 250""", (guild_id,))
+
+    async def decide_suggestion(self, guild_id, actor, suggestion, *, approve):
+        if guild_id not in BETA_TEST_CHANNELS:
+            raise PermissionError("This guild is outside approved Beta.")
+
+        def operation(conn):
+            permit = rows(conn, "SELECT tier FROM platform_permits WHERE discord_id=%s FOR UPDATE", (actor,))
+            if not permit or permit[0]["tier"] < 2:
+                raise PermissionError("Platform permit level 2 is required.")
+            found = rows(conn, """SELECT body FROM question_suggestions
+                WHERE guild_id=%s AND id=%s AND status='pending' FOR UPDATE""", (guild_id, suggestion))
+            if not found:
+                raise ValueError("This suggestion has already been reviewed.")
+            if approve:
+                rows(conn, "INSERT INTO questions(body,enabled) VALUES(%s,1)", (found[0]["body"],))
+            status = "approved" if approve else "rejected"
+            rows(conn, "UPDATE question_suggestions SET status=%s WHERE guild_id=%s AND id=%s",
+                 (status, guild_id, suggestion))
+            rows(conn, """INSERT INTO audit_events(guild_id,actor_id,category,action,target_key,occurred_at)
+                VALUES(%s,%s,'daily_questions',%s,%s,UTC_TIMESTAMP(6))""",
+                (guild_id, actor, f"suggestion_{status}", str(suggestion)))
+
+        await self._database.transaction(operation)
 
     async def bank(self, guild_id):
         if guild_id not in BETA_TEST_CHANNELS:

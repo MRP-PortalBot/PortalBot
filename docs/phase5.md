@@ -13,9 +13,9 @@ Setup progress survives restart. A draft publication preserves the existing oper
 - Use /configure minecraft view to add or reauthorize a Beta Microsoft account, select it by gamertag, discover accessible Realms, reconnect existing Realm IDs and review new or same-name different-ID connections. Unavailable historical Realms remain stored. Revocation and disconnect preserve history.
 - Select the default Realm and season associations through paged selectors. Season activation and archive require confirmation. The `Preview activity import` operation reads provider timeline evidence and requires approval before adding valid intervals. Historical Story import archives feed evidence without publishing it.
 - The 15-second collector batches by account and reuses service sessions. Only explicitly online players are stored as online. Incomplete and failed observations break trusted coverage. Current rosters show first-observed durations only while the latest complete observation is fresh. Live coverage earns full credit and timeline-only coverage half. Leaderboards let members browse graphical pages and access their own statistics. Scheduled panel/leaderboard updates stay on the five-minute cycle; timeline publication refresh is hourly.
-- Publications use signatures to avoid repeating identical updates. `Repair a publication` verifies that Discord reports a previously confirmed message missing before permitting its replacement. Ambiguous initial sends stay reserved. Realm diagnostics are private, with Pro metrics shown only where the account and Realm support them.
+- Publications use signatures to avoid repeating identical updates. `Repair a publication` verifies that Discord reports a previously confirmed message missing before permitting its replacement. Ambiguous initial sends reconcile only if the bot finds exactly one matching message in the approved channel. Otherwise they stay reserved. Realm diagnostics are private, with Pro metrics shown only where the account and Realm support them.
 - /configure leveling setup and view expose prospective min/max XP, cooldown, role exclusions, announcement controls and stored reward definitions. Guild channel exclusions and weekly audit settings are kept. Changes apply to future earning; no historic XP updates or Discord role assignments happen through the reward editor.
-- Core Questions supports saved suggestions, shared-bank edits under the existing platform permit and an explicitly confirmed manual post to the approved channel.
+- Core Questions supports saved suggestions, P2+ suggestion decisions and bank edits, confirmed manual posts and confirmed same-day reposts. Scheduled reposts require explicit Beta opt-in and the discussion threshold.
 
 ## Database and operational boundaries
 
@@ -23,7 +23,18 @@ Schema version 2 adds `configuration_progress` and nullable `level_settings.earn
 
 The read-only prior-collector assessment returned zero `live_presence` sessions, two `unobserved` Coastal Craft collection states and two Realm associations for Coastal Season 10. It did not rewrite history.
 
-Coastal Craft output is pinned to #portalbot-beta-testing (1578497285409480907). Existing eligible output in the original Beta guild remains subject to its allowlist. MRP owners can record a private monthly check-in. Automated MRP check-in posts and Realm provisioning, Build submission/announcement/voting, Tatsu import, Discord reward assignment and Daily Questions repost remain held or incomplete. No production website or gallery is published. Remaining parity and wizard setup coverage must be reviewed with the owner.
+Coastal Craft output is pinned to #portalbot-beta-testing (1578497285409480907). Existing eligible output in the original Beta guild remains subject to its allowlist. MRP owners can record a private monthly check-in. The following Beta operation gates default to inactive.
+
+| Operation | Required configuration |
+| --- | --- |
+| MRP Realm provisioning | `PORTALBOT_BETA_MRP_PROVISION_CATEGORY` identifies an approved category in the original Beta guild. Provision from an approved application with Discord Administrator and P3+. |
+| MRP monthly owner reminders | `PORTALBOT_BETA_MRP_OWNER_REMINDERS=1` and the approved `realm_directory.checkin` route. |
+| Local Build competitions | `PORTALBOT_BETA_BUILD_FORUMS` maps each approved guild ID to its approved forum. Announcements require the approved text route and staff confirmation. |
+| Discord leveling rewards | `PORTALBOT_BETA_LEVEL_REWARD_ROLES` maps guild IDs to lists of approved assignable role IDs. Staff must separately activate delivery and confirm manual reconciliation. |
+| Restricted Tatsu import | `PORTALBOT_BETA_TATSU_IMPORT=1`, a separate approved Tatsu credential, the MRP binding, Administrator, and P3+. |
+| Scheduled Daily Questions repost | `PORTALBOT_BETA_DAILY_QUESTION_REPOSTS=1`, the existing approved Daily Questions route, and sufficient discussion. |
+
+Realm provision, Build announcement and question repost writes reserve their operation before Discord delivery. A reserved operation with an uncertain outcome needs staff reconciliation. No production website or gallery is published. Owner-led Discord testing is required before approving broader use.
 
 ## Owner retest
 

@@ -1,6 +1,7 @@
 # utils/daily_questions/dq_task.py
 
 import asyncio
+import os
 import pytz
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -77,6 +78,9 @@ class DailyQuestionPoster(commands.Cog):
         repository = CoreQuestions(core)
         scheduled = await repository.post_time(guild_id) or timedelta(hours=10)
         minutes = timedelta(hours=now.hour, minutes=now.minute)
+        if (now.hour == 18 and os.getenv("PORTALBOT_BETA_DAILY_QUESTION_REPOSTS") == "1"
+                and await self.repost_core_question(guild_id, scheduled=True)):
+            return
         if not scheduled <= minutes < scheduled + timedelta(hours=1):
             return
         question = await repository.claim_post(guild_id, now.date(), now.astimezone(timezone.utc).replace(tzinfo=None))
@@ -88,6 +92,39 @@ class DailyQuestionPoster(commands.Cog):
         view = QuestionVoteView(self.bot, include_suggest=False)
         posted = await channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
         await repository.confirm_post(guild_id, now.date(), question["id"], posted.id)
+
+    async def repost_core_question(self, guild_id, *, actor=None, scheduled=False):
+        core = self.bot.core_database
+        settings = CoreConfiguration(core)
+        config = await settings.guild(guild_id)
+        route = await settings.outbound_channel(guild_id, "daily_questions.post")
+        guild = self.bot.get_guild(guild_id)
+        channel = guild.get_channel(route) if guild and route else None
+        if not config or not isinstance(channel, discord.TextChannel):
+            return False
+        now = datetime.now(ZoneInfo(config.timezone))
+        if scheduled:
+            from .__dq_logic import REPOST_MESSAGE_THRESHOLD
+
+            original = await CoreQuestions(core).repost_source(guild_id, now.date())
+            if original is None:
+                return False
+            messages = [message async for message in channel.history(
+                after=discord.Object(id=original), limit=REPOST_MESSAGE_THRESHOLD + 1
+            )]
+            if len(messages) <= REPOST_MESSAGE_THRESHOLD:
+                return False
+        repo = CoreQuestions(core)
+        question = await repo.claim_repost(guild_id, now.date(), actor)
+        if question is None:
+            return False
+        embed = create_question_embed(SimpleNamespace(question=question["body"],
+            display_order=question["display_order"] or question["id"]))
+        embed = apply_branding(embed, await settings.branding(guild_id, "daily_questions"), keep_footer=True)
+        posted = await channel.send(embed=embed, view=QuestionVoteView(self.bot, include_suggest=False),
+                                    allowed_mentions=discord.AllowedMentions.none())
+        await repo.confirm_repost(guild_id, now.date(), question["message_id"], posted.id)
+        return True
 
     async def _post_daily_question_until_success(self, today) -> bool:
         while datetime.now(pytz.timezone("America/Chicago")).hour == 10:

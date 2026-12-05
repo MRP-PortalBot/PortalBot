@@ -120,13 +120,14 @@ async def profile_playtime(interaction, member_id):
 
 
 class LeaderboardPages(discord.ui.View):
-    def __init__(self, interaction, rankings, names, title):
+    def __init__(self, interaction, rankings, names, title, options):
         super().__init__(timeout=300)
         self.owner_id = interaction.user.id
         self.guild_id = interaction.guild_id
         self.rankings = rankings
         self.names = names
         self.title = title
+        self.options = options
         self.page = 0
         self.last = max(0, (len(rankings) - 1) // 10)
 
@@ -151,7 +152,8 @@ class LeaderboardPages(discord.ui.View):
 
     async def image(self):
         image = await asyncio.to_thread(
-            render_page, (self.rankings, self.names, None), self.page, label=self.title,
+            render_page, (self.rankings, self.names, None), self.page, label=self.title, background=self.options.get("background", "#101a25"),
+            highlight=self.options.get("accent", "#f6b46d"),
         )
         return discord.File(io.BytesIO(image), "leaderboard.png")
 
@@ -261,9 +263,12 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
         await interaction.response.defer(ephemeral=True)
         try:
             repo, zone, selected_season, selected = await self.context(interaction, connection, season)
+            settings = await repo.publication_options("timeline", selected["id"] if selected else None)
+            if settings.get("timezone"):
+                zone = ZoneInfo(settings["timezone"])
             local_day = date.fromisoformat(day) if day else datetime.now(zone).date()
             start, end = window(local_day, zone)
-        except (ValueError, OverflowError) as error:
+        except (ValueError, OverflowError, ZoneInfoNotFoundError) as error:
             await interaction.edit_original_response(content=str(error))
             return
         intervals, names, start, end = await get_activity(
@@ -272,17 +277,30 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
         if start >= end:
             await interaction.edit_original_response(content="This date is outside the selected season.")
             return
+        from .daily_timeline import timeline_pages
+
         groups, _, _ = aggregate(intervals, local_day, zone)
-        # Keep each image within Discord and Pillow limits even on unusually busy days.
-        if len(groups) > 100:
-            await interaction.edit_original_response(content="Choose a connection or season to narrow this timeline.")
-            return
-        image = await asyncio.to_thread(
-            render, local_day, groups, names, zone=zone, community_title=interaction.guild.name,
-            subtitle=selected_season["name"] if selected_season else (selected["label"] if selected else ""),
+        pages = list(timeline_pages(groups, settings.get("minimum", 0)))
+        subtitle = selected_season["name"] if selected_season and settings.get("season_name", True) else (
+            selected["label"] if selected else "Community"
         )
-        import io
-        await interaction.edit_original_response(attachments=[discord.File(io.BytesIO(image), "timeline.png")])
+        files = []
+        try:
+            for index, page in enumerate(pages[:10], 1):
+                image = await asyncio.to_thread(
+                    render, local_day, page, names, zone=zone,
+                    community_title=settings.get("title") or interaction.guild.name,
+                    background=settings.get("background", "#101a25"), accent=settings.get("accent", "#f6b46d"),
+                    show_summary=settings.get("summary", True), subtitle=f"{subtitle} · Page {index}/{len(pages)}",
+                )
+                files.append(discord.File(io.BytesIO(image), f"timeline-{index}.png"))
+            await interaction.edit_original_response(
+                content="Showing the first 1,000 players. Select a Realm to narrow the view." if len(pages) > 10 else None,
+                attachments=files,
+            )
+        finally:
+            for file in files:
+                file.close()
 
     @app_commands.command(description="Rank playtime from stored Minecraft activity.")
     @app_commands.choices(scope=[
@@ -313,13 +331,15 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
             repo, interaction.guild, zone, selected_season, selected, start, datetime.now(UTC),
         )
         totals = credited_totals(intervals, lo=start, hi=end)
-        rankings = sorted(totals.items(), key=lambda item: (-item[1], item[0]))
+        options = await repo.publication_options("leaderboard", selected["id"] if selected else None)
+        rankings = sorted(((xuid, score) for xuid, score in totals.items()
+                           if score >= options.get("minimum", 0) * 60), key=lambda item: (-item[1], item[0]))
         label = selected_season["name"] if selected_season else {
             "monthly": "This month", "weekly": "This week",
         }.get(scope, "Lifetime")
         if selected:
             label = f'{selected["label"]} · {label}'
-        view = LeaderboardPages(interaction, rankings, names, f"Minecraft playtime · {label}"[:256])
+        view = LeaderboardPages(interaction, rankings, names, f'{options.get("title") or "Minecraft playtime"} · {label}'[:256], options)
         embed = view.embed()
         embed.set_image(url="attachment://leaderboard.png")
         file = await view.image()
@@ -370,6 +390,10 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
             age = datetime.now(UTC) - snapshot["observed_at"].replace(tzinfo=UTC)
             if age > timedelta(seconds=45):
                 embed.add_field(name="Freshness", value="Stored roster is stale.")
+        health = await repo.realm_health(selected["id"])
+        if health:
+            observed = health["updated_at"].replace(tzinfo=UTC)
+            embed.add_field(name="Realm service", value=f'{health["state"]} · {discord.utils.format_dt(observed, "R")}')
         embed.set_footer(text=f'Realm connection state · {selected["state"]}')
         await interaction.edit_original_response(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
@@ -429,19 +453,60 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
         if not selected:
             await interaction.edit_original_response(content="Choose a Realm connection.")
             return
+        from .admin import ConfirmOperation
+
         repo = repository(interaction)
         runtime = interaction.client.minecraft_runtime
         try:
-            await runtime.publications.channel(interaction.guild_id)
-            existing = next((row["details"] for row in await repo.publication_configs()
-                             if row["kind"] == "panel" and row["connection_id"] == selected["id"]), {})
-            await repo.publication_config(interaction.user.id, "panel", selected["id"], existing | {"enabled": enabled})
-            if enabled:
-                await runtime.publications.update(interaction.guild_id, force=True)
+            channel = await runtime.publications.channel(interaction.guild_id)
         except ValueError as error:
             await interaction.edit_original_response(content=str(error))
             return
-        await interaction.edit_original_response(content="Panel configuration saved.")
+        existing = await repo.publication_options("panel", selected["id"])
+
+        class PanelConfirmation(ConfirmOperation):
+            async def interaction_check(self, clicked):
+                if ((clicked.guild_id, clicked.user.id) == (self.guild_id, self.actor)
+                        and await clicked.client.core_module_enabled(self.guild_id, "minecraft")
+                        and await command_group.staff(clicked)):
+                    return True
+                await clicked.response.send_message("Realm staff permission is required.", ephemeral=True)
+                return False
+
+        command_group = self
+
+        async def apply(confirmed):
+            await confirmed.response.defer()
+            async with runtime.publications.lock:
+                await repo.publication_config(confirmed.user.id, "panel", selected["id"],
+                    existing | {"enabled": enabled}, expected=existing)
+                if not enabled:
+                    key = f'panel:{selected["id"]}'
+                    candidates = await repo.repair_candidates()
+                    record = next((row for row in candidates if row["kind"] == "panel"
+                                   and row["publication_key"] == key), None)
+                    if record:
+                        try:
+                            message = await channel.fetch_message(record["message_id"])
+                            if message.author.id != confirmed.client.user.id:
+                                raise ValueError("The panel is paused. The recorded message belongs to another author.")
+                            await message.delete()
+                        except discord.NotFound as error:
+                            if error.code != 10008:
+                                raise ValueError("The panel is paused. The message could not be verified.") from None
+                        except discord.HTTPException:
+                            raise ValueError("The panel is paused. Discord could not remove the old message.") from None
+                        await repo.mark_missing_publication(confirmed.user.id, record)
+            if enabled:
+                await runtime.publications.update(confirmed.guild_id, force=True)
+            await confirmed.edit_original_response(content="Panel enabled." if enabled else "Panel disabled.", view=None)
+
+        action = "Enable" if enabled else "Disable and remove"
+        await interaction.edit_original_response(
+            content=f'{action} the panel for {selected["label"]} in {channel.mention}?',
+            view=PanelConfirmation(interaction, apply),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     panel.autocomplete("connection")(connection_choices)
     refresh.autocomplete("connection")(connection_choices)

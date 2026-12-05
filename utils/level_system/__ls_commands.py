@@ -37,7 +37,15 @@ class LevelSystemCommands(commands.GroupCog, name="levels"):
     @app_commands.guild_only()
     async def manage(self, interaction: discord.Interaction):
         if getattr(self.bot, "core_database", None):
-            await interaction.response.send_message("Level rewards require approved Beta roles.", ephemeral=True)
+            from .configuration import LevelingOptions
+
+            if not interaction.permissions.administrator or not await self.bot.core_module_enabled(interaction.guild_id, "levels"):
+                await interaction.response.send_message("Administrator and an enabled leveling module are required.", ephemeral=True)
+                return
+            await interaction.response.defer(ephemeral=True)
+            settings = await CoreLevels(self.bot.core_database).earning_options(interaction.guild_id)
+            await interaction.edit_original_response(content="Manage leveling and reward roles.",
+                                                     view=LevelingOptions(interaction, settings))
             return
         if not can_manage_levels(interaction):
             await interaction.response.send_message("Leveling staff access is required.", ephemeral=True)

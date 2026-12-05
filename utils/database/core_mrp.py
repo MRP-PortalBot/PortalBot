@@ -127,6 +127,66 @@ class CoreMRP:
 
         return await self._database.transaction(operation)
 
+    async def claim_monthly_checkin(self, discord_guild_id, channel_id, month):
+        from .core_configuration import BETA_TEST_CHANNELS
+
+        if discord_guild_id != BETA_GUILD or channel_id != BETA_TEST_CHANNELS[BETA_GUILD] or month.day != 1:
+            return False
+
+        def operation(conn):
+            binding = rows(conn, f"""
+                SELECT mg.guild_id FROM mrp_guild mg
+                JOIN guild_routes r ON r.guild_id=%s AND r.route='realm_directory.checkin' AND r.channel_id=%s
+                WHERE mg.singleton=1 AND {MRP_OWNER_FILTER} FOR UPDATE
+            """, (BETA_GUILD, channel_id, *MRP_OWNER_PARAMS))
+            if not binding:
+                return False
+            guild = binding[0]["guild_id"]
+            current = rows(conn, "SELECT last_posted_month FROM realm_directory_state WHERE guild_id=%s", (guild,))
+            if current and current[0]["last_posted_month"] and current[0]["last_posted_month"] >= month:
+                return False
+            rows(conn, """INSERT INTO realm_directory_state(guild_id,last_posted_month) VALUES(%s,%s)
+                ON DUPLICATE KEY UPDATE last_posted_month=VALUES(last_posted_month)""", (guild, month))
+            return True
+
+        return await self._database.transaction(operation)
+
+    async def provision(self, discord_guild_id, actor, application_id, *, channel_id=None):
+        if discord_guild_id != BETA_GUILD:
+            raise PermissionError("Provisioning is restricted to the approved MRP guild.")
+
+        def operation(conn):
+            permits = rows(conn, "SELECT tier FROM platform_permits WHERE discord_id=%s FOR UPDATE", (actor,))
+            if not permits or permits[0]["tier"] < 3:
+                raise PermissionError("Platform permit level 3 is required.")
+            applications = rows(conn, f"""
+                SELECT a.* FROM realm_listing_applications a JOIN mrp_guild mg
+                  ON mg.singleton=1 AND mg.guild_id=a.guild_id
+                WHERE {MRP_OWNER_FILTER} AND a.id=%s AND a.listing_id IS NULL FOR UPDATE
+            """, (*MRP_OWNER_PARAMS, application_id))
+            if not applications:
+                raise ValueError("This application is unavailable.")
+            app = applications[0]
+            expected = {"approved", "accepted"} if channel_id is None else {"beta_provisioning"}
+            if app["status"] not in expected or not 0 < (app["applicant_id"] or 0) < SYNTHETIC_ID_START:
+                raise ValueError("The application is not eligible for provisioning.")
+            if channel_id is None:
+                rows(conn, "UPDATE realm_listing_applications SET status='beta_provisioning' WHERE id=%s", (application_id,))
+                return app
+            rows(conn, """INSERT INTO realm_listings(guild_id,owner_discord_id,owner_name,name,emoji,details)
+                VALUES(%s,%s,%s,%s,%s,%s)""", (app["guild_id"], app["applicant_id"], app["applicant_name"],
+                                                app["name"], app["emoji"], app["details"]))
+            listing = rows(conn, "SELECT LAST_INSERT_ID() AS id")[0]["id"]
+            rows(conn, "INSERT INTO realm_listing_operators(guild_id,listing_id,channel_id) VALUES(%s,%s,%s)",
+                 (app["guild_id"], listing, snowflake(channel_id)))
+            rows(conn, "UPDATE realm_listing_applications SET status='provisioned',listing_id=%s WHERE id=%s",
+                 (listing, application_id))
+            rows(conn, """INSERT INTO audit_events(guild_id,actor_id,category,action,target_key,occurred_at)
+                VALUES(%s,%s,'mrp','beta_provision',%s,UTC_TIMESTAMP(6))""", (app["guild_id"], actor, str(listing)))
+            return listing
+
+        return await self._database.transaction(operation)
+
     async def moderation_search(self, discord_guild_id, term):
         if snowflake(discord_guild_id) != BETA_GUILD or not 2 <= len(term.strip()) <= 255:
             return ()

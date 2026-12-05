@@ -24,6 +24,25 @@ class LevelAuditScheduler(commands.Cog):
         if now.weekday() != 0:  # Only run on Mondays (0 = Monday)
             return
 
+        core = getattr(self.bot, "core_database", None)
+        if core:
+            from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
+            from .rewards import LevelRewards
+
+            configuration = CoreConfiguration(core)
+            for guild_id in BETA_TEST_CHANNELS:
+                try:
+                    prefs = await configuration.preferences(guild_id)
+                    if not prefs.get("weekly_audit"):
+                        continue
+                    service = await LevelRewards.for_guild(core, self.bot.get_guild(guild_id))
+                    if service:
+                        changed, failed = await service.reconcile(apply=True)
+                        _log.info("Beta weekly level audit for %s: %s updated, %s unavailable", guild_id, changed, failed)
+                except Exception as error:
+                    _log.warning("Beta weekly level audit skipped for %s (%s)", guild_id, type(error).__name__)
+            return
+
         for guild in self.bot.guilds:
             if not module_enabled(guild.id, "levels"):
                 continue

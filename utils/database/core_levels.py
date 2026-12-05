@@ -142,3 +142,54 @@ class CoreLevels:
                  json.dumps(None if remove else {"threshold": threshold, "role_name": name})))
 
         await self._database.transaction(operation)
+
+    async def delegated_reward_conflicts(self, guild_id):
+        if guild_id not in BETA_TEST_CHANNELS:
+            return set()
+        records = await self._database.fetch("""SELECT role_id FROM guild_role_grants WHERE guild_id=%s
+            UNION SELECT role_id FROM guild_routes WHERE guild_id=%s AND route='legacy_admin_review'""",
+            (guild_id, guild_id))
+        return {row["role_id"] for row in records if row["role_id"] is not None}
+
+    async def record_reward(self, guild_id, member_id, role_id, evidence):
+        if guild_id not in BETA_TEST_CHANNELS:
+            raise PermissionError("Reward is outside the approved Beta guilds.")
+        await self._database.transaction(lambda conn: rows(conn, """INSERT IGNORE INTO level_reward_history
+            (guild_id,discord_id,role_id,awarded_at,evidence_key)
+            VALUES(%s,%s,%s,UTC_TIMESTAMP(6),%s)""", (guild_id, member_id, role_id, evidence)))
+
+    async def import_tatsu_score(self, guild_id, actor, member_id, display_name, score):
+        from .core_configuration import BETA_GUILD
+
+        guild_id, actor, member_id = map(snowflake, (guild_id, actor, member_id))
+        if guild_id != BETA_GUILD or max(actor, member_id) >= SYNTHETIC_ID_START or not 0 <= score < 2**31:
+            raise PermissionError("Tatsu import is outside the approved MRP scope.")
+
+        def operation(conn):
+            scope = (guild_id, member_id)
+            guard = rows(conn, """SELECT p.discord_id FROM platform_permits p JOIN guild_modules m ON m.guild_id=%s
+                WHERE p.discord_id=%s AND p.tier>=3 AND m.module='levels' AND m.enabled=1""", (guild_id, actor))
+            if not guard:
+                raise PermissionError("An active MRP leveling module and platform permit are required.")
+            rows(conn, "SELECT guild_id FROM guilds WHERE guild_id=%s FOR UPDATE", (guild_id,))
+            current = rows(conn, "SELECT xp,tatsu_xp FROM level_scores WHERE guild_id=%s AND discord_id=%s FOR UPDATE",
+                           scope)
+            before = current[0] if current else {"xp": 0, "tatsu_xp": 0}
+            if score <= before["tatsu_xp"]:
+                return False
+            xp = (min(2**31-1, before["xp"] + score - before["tatsu_xp"])
+                  if before["tatsu_xp"] else max(score, before["xp"]))
+            level, progress, _ = calculate_level(xp)
+            CoreProfiles._save_player(conn, member_id, display_name)
+            rows(conn, """INSERT IGNORE INTO guild_profiles(guild_id,discord_id,active,inactive)
+                VALUES(%s,%s,1,0)""", scope)
+            rows(conn, """INSERT INTO level_scores(guild_id,discord_id,display_name,xp,level,progress,tatsu_xp)
+                VALUES(%s,%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE xp=VALUES(xp),level=VALUES(level),
+                progress=VALUES(progress),tatsu_xp=VALUES(tatsu_xp)""",
+                (*scope, display_name, xp, level, int(progress*100), score))
+            rows(conn, """INSERT IGNORE INTO level_import_history
+                (guild_id,discord_id,provider,evidence_key,imported_xp,recorded_at)
+                VALUES(%s,%s,'tatsu',%s,%s,UTC_TIMESTAMP(6))""", (*scope, f"beta:{member_id}:{score}", score))
+            return True
+
+        return await self._database.transaction(operation)

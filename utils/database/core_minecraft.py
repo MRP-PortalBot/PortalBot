@@ -137,6 +137,20 @@ class CoreMinecraft:
         """, (self.guild_id, *xuids))
         return {str(record["xuid"]): record for record in records}
 
+    async def realm_health(self, identifier):
+        found = await self.database.fetch("""SELECT state,updated_at FROM realm_panel_sessions
+            WHERE guild_id=%s AND connection_id=%s AND session_key='realm_health'""",
+            (self.guild_id, identifier))
+        return (json.loads(found[0]["state"]) | {"updated_at": found[0]["updated_at"]}) if found else None
+
+    async def record_health(self, connection, state):
+        await self.database.transaction(lambda conn: rows(conn, """
+            INSERT INTO realm_panel_sessions(guild_id,connection_id,session_key,state,updated_at)
+            SELECT guild_id,id,'realm_health',%s,UTC_TIMESTAMP(6) FROM realm_connections
+              WHERE guild_id=%s AND id=%s AND auth_ref=%s AND state='authorized'
+            ON DUPLICATE KEY UPDATE state=VALUES(state),updated_at=VALUES(updated_at)
+        """, (json.dumps({"state": state}), self.guild_id, connection["id"], connection["auth_ref"])))
+
     async def current_online_estimates(self, connection_id, snapshot):
         if not snapshot or snapshot["outcome"] != "success" or not snapshot["observed_at"]:
             return {}
@@ -406,12 +420,13 @@ class CoreMinecraft:
 
         await self.database.transaction(operation)
 
-    async def publication_config(self, actor, kind, connection_id, settings, *, stage=False, confirm=False):
-        if kind not in {"panel", "timeline", "leaderboard", "story"}:
+    async def publication_config(self, actor, kind, connection_id, settings, *, stage=False, confirm=False, expected=None):
+        if kind not in {"panel", "timeline", "leaderboard", "story", "metrics"}:
             raise ValueError("Unknown publication feature")
-        if kind in {"panel", "story"} and connection_id is None:
+        if kind in {"panel", "story", "metrics"} and connection_id is None:
             raise ValueError("Choose a Realm connection")
         key = f"config:{kind}:{connection_id or 'community'}"
+        storage_kind = "panel" if kind == "metrics" else kind
         channel = BETA_MINECRAFT_CHANNELS[self.guild_id]
 
         def operation(conn):
@@ -422,7 +437,9 @@ class CoreMinecraft:
                     raise ValueError("Connection is unavailable in this guild")
             rows(conn, "SELECT guild_id FROM guilds WHERE guild_id=%s FOR UPDATE", (self.guild_id,))
             current = rows(conn, """SELECT details FROM realm_publications
-                WHERE guild_id=%s AND kind=%s AND publication_key=%s FOR UPDATE""", (self.guild_id, kind, key))
+                WHERE guild_id=%s AND kind=%s AND publication_key=%s FOR UPDATE""", (self.guild_id, storage_kind, key))
+            if expected is not None and (json.loads(current[0]["details"]) if current else {}) != expected:
+                raise ValueError("This publication changed. Reopen the settings.")
             active = json.loads(current[0]["details"]) if current else {"enabled": False}
             if confirm and active.get("pending_configuration") != settings:
                 raise ValueError("These publication settings changed. Review the new draft.")
@@ -431,7 +448,7 @@ class CoreMinecraft:
                 INSERT INTO realm_publications(guild_id,connection_id,kind,publication_key,channel_id,state,details)
                 VALUES(%s,%s,%s,%s,%s,'configuration',%s)
                 ON DUPLICATE KEY UPDATE details=VALUES(details)
-            """, (self.guild_id, connection_id, kind, key, channel, json.dumps(details)))
+            """, (self.guild_id, connection_id, storage_kind, key, channel, json.dumps(details)))
             action = "stage_publication" if stage else "activate_publication" if confirm else "configure_publication"
             audit_minecraft(conn, self.guild_id, actor, action, key)
 
@@ -439,12 +456,20 @@ class CoreMinecraft:
 
     async def publication_configs(self):
         records = await self.database.fetch("""
-            SELECT kind,connection_id,details FROM realm_publications
+            SELECT kind,connection_id,details,publication_key FROM realm_publications
             WHERE guild_id=%s AND channel_id=%s AND state='configuration'
         """, (self.guild_id, BETA_MINECRAFT_CHANNELS[self.guild_id]))
         for record in records:
             record["details"] = json.loads(record["details"])
+            if record["publication_key"].startswith("config:metrics:"):
+                record["kind"] = "metrics"
         return records
+
+    async def publication_options(self, kind, connection_id):
+        for row in await self.publication_configs():
+            if row["kind"] == kind and row["connection_id"] == connection_id:
+                return row["details"]
+        return {}
 
     async def repair_candidates(self):
         return await self.database.fetch("""SELECT kind,publication_key,message_id FROM realm_publications
@@ -491,6 +516,22 @@ class CoreMinecraft:
 
         return await self.database.transaction(operation)
 
+    async def pending_publication(self, kind, key):
+        found = await self.database.fetch("""SELECT pending_since FROM realm_publications
+            WHERE guild_id=%s AND channel_id=%s AND kind=%s AND publication_key=%s AND state='sending'""",
+            (self.guild_id, BETA_MINECRAFT_CHANNELS[self.guild_id], kind, key))
+        return found[0]["pending_since"] if found else None
+
+    async def panel_for_message(self, message_id):
+        found = await self.database.fetch("""
+            SELECT p.connection_id FROM realm_publications p JOIN realm_publications c
+              ON c.guild_id=p.guild_id AND c.connection_id=p.connection_id AND c.kind='panel'
+            WHERE p.guild_id=%s AND p.channel_id=%s AND p.message_id=%s AND p.kind='panel'
+              AND p.state='published' AND c.state='configuration' AND c.publication_key LIKE 'config:panel:%%'
+              AND JSON_EXTRACT(c.details,'$.enabled')=JSON_EXTRACT('true','$')
+        """, (self.guild_id, BETA_MINECRAFT_CHANNELS[self.guild_id], snowflake(message_id)))
+        return found[0]["connection_id"] if found else None
+
     async def publication_signature(self, kind, key):
         found = await self.database.fetch("""SELECT signature FROM realm_publications
             WHERE guild_id=%s AND channel_id=%s AND kind=%s AND publication_key=%s AND state='published'""",
@@ -511,7 +552,8 @@ class CoreMinecraft:
 
     async def leaderboard_for_message(self, message_id):
         found = await self.database.fetch("""
-            SELECT p.connection_id,COALESCE(JSON_VALUE(c.details,'$.scope'),'current') AS scope
+            SELECT p.connection_id,COALESCE(JSON_VALUE(c.details,'$.scope'),'current') AS scope,
+                   JSON_VALUE(c.details,'$.season') AS season
             FROM realm_publications p JOIN realm_publications c
               ON c.guild_id=p.guild_id AND c.kind=p.kind AND (c.connection_id <=> p.connection_id)
             WHERE p.guild_id=%s AND p.channel_id=%s AND p.message_id=%s AND p.kind='leaderboard'

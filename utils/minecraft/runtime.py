@@ -39,6 +39,7 @@ class MinecraftRuntime:
         self.locks = defaultdict(asyncio.Lock)
         self.collection_locks = defaultdict(asyncio.Lock)
         self.next_poll = {}
+        self.next_health = {}
         self.failures = {}
         self.sampling_services = {}
         self.collector = None
@@ -227,7 +228,7 @@ class MinecraftRuntime:
             if cached:
                 _, service, principal = cached
                 with service.store:
-                    return await service.client(principal).activities()
+                    return await self.observe_account(key, service.client(principal))
 
             directory = self.guild_directory(guild_id) / ref
             if not (directory / "account.realms.enc").is_file():
@@ -247,7 +248,19 @@ class MinecraftRuntime:
                 await transport.__aenter__()
                 service = RealmsService(config, transport, store)
                 self.sampling_services[key] = (transport, service, principal)
-                return await service.client(principal).activities()
+                return await self.observe_account(key, service.client(principal))
+
+    async def observe_account(self, key, client):
+        activity = await client.activities()
+        health = None
+        if monotonic() >= self.next_health.get(key, 0):
+            self.next_health[key] = monotonic() + 300
+            try:
+                realms = await client.list_realms()
+                health = {realm.id: realm.state for realm in realms.data}
+            except RealmsError:
+                health = {}
+        return activity, health
 
     async def collect_account(self, repo, ref, connections):
         key = (repo.guild_id, ref)
@@ -256,7 +269,7 @@ class MinecraftRuntime:
                 return 0
             self.next_poll[key] = monotonic() + 15
             try:
-                snapshot = await self.live_snapshot(repo.guild_id, ref)
+                snapshot, health = await self.live_snapshot(repo.guild_id, ref)
             except RealmsError as error:
                 failures = self.failures.get(key, 0) + 1
                 self.failures[key] = failures
@@ -272,6 +285,8 @@ class MinecraftRuntime:
             batches = {activity.realm_id: activity.players for activity in snapshot.data}
             count = 0
             for row in connections:
+                if health is not None:
+                    await repo.record_health(row, health.get(str(row["realm_id"]), "Unavailable"))
                 players = batches.get(str(row["realm_id"]))
                 if players is None:
                     await repo.collection_result(row, "unobserved")

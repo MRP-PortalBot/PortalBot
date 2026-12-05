@@ -44,6 +44,8 @@ MODULES = {
         Step("Excluded channels", "Messages in these channels accrue no XP.", "Channels", "blocked_channels"),
         Step("Reward staff", "Choose who can operate leveling features. Discord reward writes remain paused.", "Permissions", "levels"),
         Step("Weekly audit", "Review the preference for XP auditing.", "General", "enable_weekly_audit"),
+        Step("Ranks and thresholds", "Set rank names and bind a role to each level threshold."),
+        Step("Reward role delivery", "Review approved reward roles and confirm delivery separately."),
     )),
     "build": ("Build competitions", "build", (
         Step("Competition staff", "Delegate eligible staff for the guild-local competition.", "Permissions", "build"),
@@ -295,7 +297,7 @@ async def open_module(interaction, module, *, step=None, guard=None):
         settings = await CoreLevels(interaction.client.core_database).earning_options(interaction.guild_id)
         await interaction.edit_original_response(
             content=f'XP range {settings["minimum"]}–{settings["maximum"]} · {settings["cooldown_seconds"]}s cooldown. '
-                    "Reward role writes remain paused pending approved Beta roles.",
+                    "Discord role delivery requires approved roles and separate activation.",
             view=LevelingOptions(interaction, settings),
         )
         return
@@ -321,6 +323,31 @@ async def open_module(interaction, module, *, step=None, guard=None):
                                 feature=feature, edit_guard=guard, scope=scope)
     if field:
         panel.value = await panel.load_value(section, field, feature, prefs)
+    if step is None and module in {"build", "questions", "mrp"}:
+        async def operations(clicked):
+            if module == "mrp":
+                from utils.admin_mrp.core_operations import open_provision
+
+                await open_provision(clicked)
+                return
+            if module == "build":
+                from utils.build_competitions.core_operations import BuildSetup
+
+                view = BuildSetup(clicked)
+                if not await view.interaction_check(clicked):
+                    return
+                message = "Create drafts or review competition activation and announcements."
+            else:
+                from utils.daily_questions.core_configuration import QuestionTools
+
+                view = QuestionTools(clicked)
+                if not await view.interaction_check(clicked):
+                    return
+                message = "Review the question bank, suggestions and posting options."
+            await clicked.response.edit_message(content=message, embed=None, view=view)
+
+        label = {"build": "Competition operations", "questions": "Question operations", "mrp": "Review provisioning"}[module]
+        panel.add_item(PanelButton(label, operations))
     await interaction.edit_original_response(embed=panel.embed(), view=panel)
 
 

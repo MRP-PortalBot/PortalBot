@@ -34,6 +34,14 @@ class LevelSystemListener(commands.Cog):
                 message.author.display_name, message.author.nick, (role.id for role in message.author.roles),
             )
             if new_level is not None:
+                from .rewards import LevelRewards
+
+                rewards = await LevelRewards.for_guild(core, message.guild)
+                if rewards:
+                    try:
+                        await rewards.apply(message.author, new_level)
+                    except discord.HTTPException as error:
+                        _log.warning("Level reward unavailable (HTTP %s)", error.status)
                 settings = await repository.earning_options(message.guild.id)
                 destination = settings.get("announcement_channel", message.channel.id)
                 if not settings["announce"] or destination != BETA_TEST_CHANNELS[message.guild.id]:

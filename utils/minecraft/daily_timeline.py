@@ -40,6 +40,15 @@ def aggregate(rows, day, zone=UTC):
     return groups, count, seconds
 
 
+def timeline_pages(groups, minimum=0, *, page_size=100):
+    players = sorted((xuid for xuid in groups if groups.credits[xuid] >= minimum * 60),
+                     key=lambda xuid: (-groups.credits[xuid], xuid))
+    for start in range(0, max(1, len(players)), page_size):
+        page = players[start:start + page_size]
+        yield ActivityGroups({xuid: groups[xuid] for xuid in page},
+                             {xuid: groups.credits[xuid] for xuid in page})
+
+
 def fallback(xuid):
     return 'Player ' + hashlib.sha256(xuid.encode()).hexdigest()[:8]
 

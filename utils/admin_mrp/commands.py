@@ -51,7 +51,9 @@ class MRPLevels(app_commands.Group, name="levels", description="Minecraft Realm 
     @app_commands.command(name="import", description="Import Tatsu scores for this server.")
     async def import_tatsu(self, interaction: discord.Interaction):
         if getattr(interaction.client, "core_database", None):
-            await interaction.response.send_message("Live Tatsu imports are unavailable in Core Beta.", ephemeral=True)
+            from utils.level_system.core_tatsu import CoreTatsuImport
+
+            await CoreTatsuImport(interaction).open(interaction)
             return
         if not can_import(interaction):
             await interaction.response.send_message("Discord Administrator and an enabled leveling module are required.", ephemeral=True)
@@ -105,6 +107,14 @@ async def setup(bot):
     root.add_command(MRPLevels())
     root.add_command(RealmProfileCommands(bot))
     root.add_command(BannedListCommands(bot).__cog_app_commands_group__)
+    if getattr(bot, "core_database", None):
+        from .core_operations import CoreOwnerReminders, open_provision
+
+        @root.command(name="provision", description="Provision a Realm from an approved application.")
+        async def provision(interaction: discord.Interaction):
+            await open_provision(interaction)
+
+        await bot.add_cog(CoreOwnerReminders(bot))
     bot.tree.add_command(root, guild=guild)
 
 

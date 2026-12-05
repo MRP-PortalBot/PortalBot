@@ -31,6 +31,31 @@ class PanelControls(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
+    async def resolve(self, interaction):
+        if (BETA_MINECRAFT_CHANNELS.get(interaction.guild_id) != interaction.channel_id
+                or not await interaction.client.core_module_enabled(interaction.guild_id, "minecraft")):
+            await interaction.response.send_message("Minecraft is unavailable here.", ephemeral=True)
+            return None
+        repo = CoreMinecraft(interaction.client.core_database, interaction.guild_id)
+        identifier = await repo.panel_for_message(interaction.message.id)
+        if identifier is None:
+            await interaction.response.send_message("This status panel is no longer active.", ephemeral=True)
+        return identifier
+
+    @discord.ui.button(label="Players", custom_id="portalbot:minecraft:panel:players:v2")
+    async def players(self, interaction, button):
+        identifier = await self.resolve(interaction)
+        if identifier is not None:
+            group = interaction.client.tree.get_command("minecraft", guild=discord.Object(id=interaction.guild_id))
+            await group.players.callback(group, interaction, str(identifier))
+
+    @discord.ui.button(label="Refresh", custom_id="portalbot:minecraft:panel:refresh:v2")
+    async def refresh(self, interaction, button):
+        identifier = await self.resolve(interaction)
+        if identifier is not None:
+            group = interaction.client.tree.get_command("minecraft", guild=discord.Object(id=interaction.guild_id))
+            await group.refresh.callback(group, interaction, str(identifier))
+
     @discord.ui.button(label="Minecraft commands", custom_id="portalbot:minecraft:help:v1")
     async def help(self, interaction, button):
         if (BETA_MINECRAFT_CHANNELS.get(interaction.guild_id) != interaction.channel_id
@@ -61,7 +86,7 @@ class LeaderboardBrowse(discord.ui.View):
         guild = discord.Object(id=interaction.guild_id)
         group = interaction.client.tree.get_command("minecraft", guild=guild)
         connection = str(publication["connection_id"]) if publication["connection_id"] else None
-        await group.leaderboard.callback(group, interaction, publication["scope"], None, connection)
+        await group.leaderboard.callback(group, interaction, publication["scope"], int(publication["season"]) if publication["season"] is not None else None, connection)
 
 
 class MinecraftPublications:
@@ -101,7 +126,23 @@ class MinecraftPublications:
         signature = signature or signature_for(embed.to_dict() if embed else None)
         if await repo.publication_signature(kind, key) == signature:
             return
+        marker = "PortalBot ref " + sha256(f"{repo.guild_id}:{kind}:{key}".encode()).hexdigest()[:16]
+        embed = embed or discord.Embed()
+        footer = embed.footer.text or ""
+        embed.set_footer(text=f"{footer[:2000]} · {marker}" if footer else marker)
         created, message_id = await repo.reserve_publication(kind, key, connection, day)
+        if not created and message_id is None:
+            pending = await repo.pending_publication(kind, key)
+            if pending is not None and datetime.now(UTC) - pending.replace(tzinfo=UTC) > timedelta(seconds=30):
+                try:
+                    matches = [message.id async for message in channel.history(limit=200, after=pending.replace(tzinfo=UTC))
+                               if message.author.id == self.bot.application_id and
+                               any((part.footer.text or "").endswith(marker) for part in message.embeds)]
+                except discord.HTTPException:
+                    matches = []
+                if len(matches) == 1:
+                    message_id = matches[0]
+                    await repo.finish_publication(kind, key, message_id)
         if message_id:
             await channel.get_partial_message(message_id).edit(
                 embed=embed, attachments=[file] if file else [], view=view, allowed_mentions=discord.AllowedMentions.none(),
@@ -140,13 +181,16 @@ class MinecraftPublications:
                 today = now.date()
                 key = f"{kind}:{identifier or 'community'}"
                 after_daily_time = now.strftime("%H:%M") >= settings.get("time", "00:05")
-                tick = (today, now.hour, after_daily_time) if kind in {"timeline", "story"} else None
+                tick = (today, now.hour, after_daily_time) if kind == "timeline" else None
                 if tick and not force and self.last.get((guild_id, key)) == tick:
                     continue
                 title = settings.get("title") or branding.get("author_name") or channel.guild.name
                 try:
                     if kind == "story" and self.runtime.enabled and selected and selected["state"] == "authorized":
                         await self.stories(repo, channel, identifier, settings)
+                    elif kind == "metrics" and selected and selected["state"] == "authorized":
+                        embed = await self.render_metrics(repo, identifier, title)
+                        await self.deliver(repo, channel, "panel", key, identifier, embed=embed)
                     elif kind == "panel" and selected:
                         snapshot = await repo.status(identifier)
                         description = "No stored observation."
@@ -171,7 +215,14 @@ class MinecraftPublications:
                                 description += "\n\n" + roster
                         embed = discord.Embed(title=f"{title} · {selected['label']}"[:256], description=description,
                                               color=branding.get("color", 0x55AA55))
-                        embed.set_footer(text=f"Realm state · {selected['state']}")
+                        if snapshot and snapshot.get("outcome") != "success":
+                            embed.add_field(name="Latest roster attempt",
+                                            value=(snapshot.get("outcome") or "Unavailable").replace("_", " "))
+                        health = await repo.realm_health(identifier)
+                        if health:
+                            observed = health["updated_at"].replace(tzinfo=UTC)
+                            embed.add_field(name="Realm service", value=f'{health["state"]} · {discord.utils.format_dt(observed, "R")}')
+                        embed.set_footer(text=f"Realm connection · {selected['state']}")
                         if branding.get("thumbnail"):
                             embed.set_thumbnail(url=branding["thumbnail"])
                         await self.deliver(repo, channel, kind, key, identifier, embed=embed, view=PanelControls())
@@ -183,29 +234,36 @@ class MinecraftPublications:
                             start, end = window(day, zone)
                             activity, names, _, _ = await get_activity(repo, channel.guild, zone, None, selected, start, end)
                             groups, _, _ = aggregate(activity, day, zone)
-                            for xuid in list(groups):
-                                if groups.credits[xuid] < settings.get("minimum", 0) * 60:
-                                    del groups[xuid]
-                                    del groups.credits[xuid]
-                            if len(groups) > 100:
-                                continue
-                            report_key = f"{key}:{day}"
-                            digest = signature_for(groups, groups.credits, names, title, settings, day, str(zone), season)
-                            if not force and await repo.publication_signature(kind, report_key) == digest:
-                                continue
-                            image = await asyncio.to_thread(render, day, groups, names, zone=zone,
-                                                            community_title=title, background=settings.get("background", "#101a25"),
-                                                            accent=settings.get("accent", "#f6b46d"),
-                                                            show_summary=settings.get("summary", True),
-                                                            subtitle=season["name"] if season and settings.get("season_name", True) else "")
-                            file = discord.File(io.BytesIO(image), "timeline.png")
-                            try:
-                                await self.deliver(repo, channel, kind, report_key, identifier, file=file, day=day,
-                                                   signature=digest)
-                            finally:
-                                file.close()
+                            from .daily_timeline import timeline_pages
+
+                            pages = list(timeline_pages(groups, settings.get("minimum", 0)))
+                            for index, page in enumerate(pages, 1):
+                                report_key = f"{key}:{day}" if index == 1 else f"{key}:{day}:page:{index}"
+                                digest = signature_for(page, page.credits, names, title, settings, day, str(zone), season,
+                                                       index, len(pages))
+                                if not force and await repo.publication_signature(kind, report_key) == digest:
+                                    continue
+                                subtitle = season["name"] if season and settings.get("season_name", True) else ""
+                                if len(pages) > 1:
+                                    subtitle = f"{subtitle} · Page {index}/{len(pages)}".strip(" ·")
+                                image = await asyncio.to_thread(
+                                    render, day, page, names, zone=zone, community_title=title,
+                                    background=settings.get("background", "#101a25"),
+                                    accent=settings.get("accent", "#f6b46d"),
+                                    show_summary=settings.get("summary", True), subtitle=subtitle,
+                                )
+                                file = discord.File(io.BytesIO(image), "timeline.png")
+                                try:
+                                    await self.deliver(repo, channel, kind, report_key, identifier, file=file, day=day,
+                                                       signature=digest)
+                                finally:
+                                    file.close()
                     elif kind == "leaderboard":
-                        selected_season = season if settings.get("scope", "current") == "current" else None
+                        scope = settings.get("scope", "current")
+                        selected_season = season if scope == "current" else (
+                            await repo.season(settings["season"]) if scope == "historical" and settings.get("season") else None)
+                        if scope == "historical" and selected_season is None:
+                            continue
                         start = None
                         if settings.get("scope") == "monthly":
                             start, _ = window(today.replace(day=1), zone)
@@ -216,19 +274,20 @@ class MinecraftPublications:
                         )
                         totals = credited_totals(activity, lo=start, hi=end)
                         ranking = sorted((xuid for xuid in totals if totals[xuid] >= settings.get("minimum", 0) * 60),
-                                         key=lambda xuid: (-totals[xuid], xuid))[:10]
+                                         key=lambda xuid: (-totals[xuid], xuid))
                         lines = [f"{i}. {discord.utils.escape_markdown(names.get(xuid, fallback(xuid)))} · {duration(totals[xuid])}"
-                                 for i, xuid in enumerate(ranking, 1)]
+                                 for i, xuid in enumerate(ranking[:10], 1)]
                         subtitle = selected_season["name"] if selected_season else "Stored playtime"
                         embed = discord.Embed(title=f"{title} · {subtitle}"[:256],
                                               description="\n".join(lines) or "No qualifying stored activity.")
                         entries = [(xuid, totals[xuid]) for xuid in ranking]
-                        digest = signature_for(entries, names, embed.to_dict())
+                        digest = signature_for(entries, names, embed.to_dict(), settings.get('background'), settings.get('accent'))
                         if await repo.publication_signature(kind, key) == digest:
                             continue
                         image = await asyncio.to_thread(
                             render_page, (entries, names, None),
-                            0, label=embed.title, zone=zone,
+                            0, label=embed.title, zone=zone, background=settings.get('background', '#101a25'),
+                            highlight=settings.get('accent', '#f6b46d'),
                         )
                         embed.set_image(url="attachment://leaderboard.png")
                         file = discord.File(io.BytesIO(image), "leaderboard.png")
@@ -239,8 +298,29 @@ class MinecraftPublications:
                             file.close()
                 except (discord.HTTPException, RealmsError, ValueError, TimeoutError) as error:
                     log.warning("Minecraft %s publication skipped (%s)", kind, type(error).__name__)
-                if tick:
-                    self.last[guild_id, key] = tick
+                else:
+                    if tick:
+                        self.last[guild_id, key] = tick
+
+    async def render_metrics(self, repo, identifier, title):
+        embed = discord.Embed(title=f"{title} · Realms Pro metrics"[:256])
+        try:
+            connections = await repo.authorized_connections(identifier)
+            if not connections:
+                raise ValueError("The Realm is no longer authorized.")
+            connection = connections[0]
+            async with self.runtime.account(repo.guild_id, self.bot.application_id, connection["account_ref"],
+                                            realm=str(connection["realm_id"])) as (service, principal, _):
+                snapshot = await service.client(principal).metrics()
+            if not snapshot.data.values:
+                embed.description = "Metrics are unavailable for this Realm."
+            else:
+                embed.timestamp = snapshot.observed_at
+                for name, value in snapshot.data.values.items():
+                    embed.add_field(name=name.removeprefix("server.").replace("-", " ").title(), value=str(value))
+        except (RealmsError, ValueError):
+            embed.description = "Pro metrics are unavailable. Check the Realm entitlement and account access."
+        return embed
 
     async def stories(self, repo, channel, identifier, settings, *, history=False, since=None, until=None):
         rows = await repo.authorized_connections(identifier)

@@ -233,7 +233,9 @@ class BuildCommands(commands.Cog):
             if network:
                 embed.add_field(name="Closed MRP network competitions",
                                 value="\n".join(row["theme"] for row in network)[:1024], inline=False)
-            await interaction.response.send_message(embed=embed, ephemeral=True)
+            from .core_operations import BuildSetup
+
+            await interaction.response.send_message(embed=embed, view=BuildSetup(interaction), ephemeral=True)
             return
         if not can_manage_build(interaction):
             await interaction.response.send_message("Build competition staff access is required.", ephemeral=True)
@@ -274,7 +276,10 @@ class BuildCommands(commands.Cog):
         image5: Optional[discord.Attachment] = None,
     ):
         if getattr(self.bot, "core_database", None):
-            await interaction.response.send_message("Build submissions require an approved Beta forum.", ephemeral=True)
+            from .core_operations import submit_core
+
+            await submit_core(interaction, caption, [item for item in (image1, image2, image3, image4, image5) if item],
+                              world_link)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         ok, msg = logic.user_can_submit(interaction.user.id, interaction.guild_id)
@@ -409,6 +414,15 @@ class BuildCommands(commands.Cog):
         season.status = "voting"
         await logic.post_ballot(self.bot, interaction.guild, season)
         await interaction.followup.send("Voting opened and ballot posted.", ephemeral=True)
+
+    @group.command(name="vote", description="Vote privately in an approved local competition.")
+    async def vote(self, interaction: discord.Interaction):
+        if not getattr(self.bot, "core_database", None):
+            await interaction.response.send_message("Use the competition ballot posted by staff.", ephemeral=True)
+            return
+        from .core_operations import vote_core
+
+        await vote_core(interaction)
 
     # Listen for reaction-role add/remove
     @commands.Cog.listener()

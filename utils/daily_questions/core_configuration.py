@@ -1,4 +1,4 @@
-"""Core Beta question bank and suggestion tools without outbound publication."""
+"""Core Beta question bank, suggestion review and approved publication tools."""
 import discord
 
 from utils.database.core_configuration import CoreConfiguration
@@ -83,7 +83,20 @@ class QuestionTools(discord.ui.View):
 
         entries = [(f'{row["id"]} · {row["body"][:85]}', row) for row in questions]
         await interaction.edit_original_response(content="Choose a question to preview.",
-                                                 view=PagedSelection(interaction, entries, pick))
+                                                 view=QuestionStaffSelection(interaction, self, entries, pick))
+
+    @discord.ui.button(label="Repost today's question")
+    async def repost(self, interaction, button):
+        async def publish(confirmed):
+            await confirmed.response.defer()
+            poster = confirmed.client.get_cog("DailyQuestionPoster")
+            posted = poster and await poster.repost_core_question(self.guild_id, actor=self.actor)
+            await confirmed.edit_original_response(content=(
+                "Question reposted." if posted else "No question is eligible for reposting today."
+            ), view=None)
+
+        await interaction.response.edit_message(content="Repost today's question in the approved channel?",
+                                                view=QuestionPublishConfirmation(interaction, self, publish))
 
     async def bank_permitted(self, interaction):
         if await CoreConfiguration(interaction.client.core_database).permit_tier(interaction.user.id) >= 2:
@@ -124,6 +137,61 @@ class QuestionTools(discord.ui.View):
         entries = [(f'{row["id"]} · {row["body"][:85]}', row) for row in await self.repository.bank(self.guild_id)]
         view = QuestionBankSelection(interaction, entries, self.editor) if entries else None
         await interaction.edit_original_response(content="Choose a bank question." if entries else "The bank is empty.", view=view)
+
+
+    @discord.ui.button(label="Review suggestions")
+    async def suggestions(self, interaction, button):
+        if not await self.bank_permitted(interaction):
+            return
+        await interaction.response.defer(ephemeral=True)
+        suggestions = await self.repository.suggestions(self.guild_id)
+
+        async def choose(selected, entry):
+            menu = discord.ui.Select(placeholder="Decide suggestion", options=[
+                discord.SelectOption(label="Approve and add to question bank", value="approve"),
+                discord.SelectOption(label="Reject suggestion", value="reject"),
+            ])
+
+            async def decide(clicked):
+                if not await self.bank_permitted(clicked):
+                    return
+                approve = menu.values[0] == "approve"
+
+                async def confirm(confirmed):
+                    await confirmed.response.defer()
+                    try:
+                        await self.repository.decide_suggestion(self.guild_id, self.actor, entry["id"], approve=approve)
+                    except (PermissionError, ValueError) as error:
+                        await confirmed.edit_original_response(content=str(error), view=None)
+                        return
+                    await confirmed.edit_original_response(content="Suggestion reviewed.", view=None)
+
+                await clicked.response.edit_message(content="Confirm this suggestion decision?",
+                                                    view=QuestionBankConfirmation(clicked, confirm))
+
+            menu.callback = decide
+            from utils.minecraft.admin import ScopedAdminView
+
+            class DecisionView(ScopedAdminView):
+                interaction_check = QuestionBankSelection.interaction_check
+
+            view = DecisionView(selected)
+            view.add_item(menu)
+            await selected.response.edit_message(content=entry["body"][:1800], view=view,
+                                                 allowed_mentions=discord.AllowedMentions.none())
+
+        entries = [(entry["body"], entry) for entry in suggestions]
+        await interaction.edit_original_response(content="Choose a suggestion." if entries else "No suggestions await review.",
+            view=QuestionBankSelection(interaction, entries, choose) if entries else None)
+
+
+class QuestionStaffSelection(PagedSelection):
+    def __init__(self, interaction, parent, entries, callback):
+        super().__init__(interaction, entries, callback)
+        self.parent = parent
+
+    async def interaction_check(self, interaction):
+        return await self.parent.interaction_check(interaction)
 
 
 class QuestionBankSelection(PagedSelection):

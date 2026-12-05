@@ -289,55 +289,32 @@ class MinecraftAdminView(ScopedAdminView):
 
     @discord.ui.button(label="Publications", row=1)
     async def publication(self, interaction, button):
-        await interaction.response.send_modal(AdminForm(self, "Minecraft publication", [
-            ("Feature: panel, timeline, leaderboard, story", True, None),
-            ("Connection ID (blank for community)", False, None),
-            ("Enabled (yes / no)", True, "yes"),
-            ("Title override (optional)", False, None),
-            ("Options JSON (optional)", False, None),
-        ], self.save_publication))
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        from .publication_settings import PUBLICATION_TYPES, PublicationSettings
 
-    async def save_publication(self, interaction, kind, connection, enabled, title, options):
-        from datetime import datetime, time, timezone
-        import json
+        async def choose_kind(selected, kind):
+            connections = await self.repo.connections()
+            entries = [(row["label"], row["id"]) for row in connections]
+            if kind in {"timeline", "leaderboard"}:
+                entries.insert(0, ("Whole community", None))
+            if not entries:
+                await selected.response.edit_message(content="Connect a Realm first.", view=None)
+                return
 
-        if enabled not in {"yes", "no"}:
-            raise ValueError("Use yes or no")
-        defaults = {"time": "00:05", "scope": "current", "minimum": 0, "season_name": True,
-                    "summary": True, "screenshots": True, "categories": [], "profile": False,
-                    "background": "#101a25", "accent": "#f6b46d", "gallery": False, "mentions": False, "timezone": ""}
-        config = json.loads(options) if options else {}
-        if not isinstance(config, dict) or set(config) - set(defaults):
-            raise ValueError("Unsupported publication option")
-        configured = await self.repo.publication_configs()
-        identifier = int(connection) if connection else None
-        existing = next((row["details"] for row in configured if row["kind"] == kind
-                         and row["connection_id"] == identifier), {})
-        baseline = {key: existing[key] for key in defaults if key in existing}
-        settings = defaults | baseline | config | {"enabled": enabled == "yes", "title": title or existing.get("title", "")}
-        if settings["scope"] not in {"current", "weekly", "monthly", "lifetime"}:
-            raise ValueError("Choose current, weekly, monthly or lifetime")
-        if type(settings["minimum"]) is not int or not 0 <= settings["minimum"] <= 525600:
-            raise ValueError("Minimum is a nonnegative number of minutes")
-        if any(type(settings[key]) is not bool for key in ("season_name", "summary", "screenshots", "profile", "gallery", "mentions")):
-            raise ValueError("Use JSON booleans for publication switches")
-        if not isinstance(settings["categories"], list) or any(
-                category not in ("screenshots","events","posts") for category in settings["categories"]):
-            raise ValueError("Stories categories are screenshots, events and posts")
-        if not isinstance(settings["time"], str) or len(settings["time"]) != 5:
-            raise ValueError("Use HH:MM for publication time")
-        import re
-        if any(not isinstance(settings[key], str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", settings[key])
-               for key in ("background", "accent")):
-            raise ValueError("Use #RRGGBB background and accent colors")
-        from pytz import all_timezones_set
-        if not isinstance(settings["timezone"], str) or (
-                settings["timezone"] and settings["timezone"] not in all_timezones_set):
-            raise ValueError("Choose an IANA timezone, such as America/Chicago")
-        settings["time"] = time.fromisoformat(settings["time"]).strftime("%H:%M")
-        settings["baseline"] = existing.get("baseline", datetime.now(timezone.utc).isoformat())
-        await self.repo.publication_config(self.actor, kind, identifier, settings, stage=True)
-        await self.review_publication(interaction, kind, identifier, settings)
+            async def choose_scope(scoped, identifier):
+                records = await self.repo.publication_configs()
+                existing = next((row["details"] for row in records if row["kind"] == kind
+                                 and row["connection_id"] == identifier), {})
+                label = next(name for name, key in entries if key == identifier)
+                seasons = await self.repo.seasons() if kind in {"timeline", "leaderboard"} else []
+                view = PublicationSettings(scoped, self, kind, identifier, label, existing, seasons)
+                await scoped.response.edit_message(content=None, embed=view.embed(), view=view)
+
+            await selected.response.edit_message(content="Choose the Realm or community scope.",
+                                                 view=PagedSelection(selected, entries, choose_scope))
+
+        await interaction.edit_original_response(content="Choose a publication to configure.",
+            view=PagedSelection(interaction, [(label, key) for key, label in PUBLICATION_TYPES.items()], choose_kind))
 
     async def review_publication(self, interaction, kind, identifier, settings):
         destination = BETA_MINECRAFT_CHANNELS[self.guild_id]
@@ -377,12 +354,29 @@ class MinecraftAdminView(ScopedAdminView):
 
     @discord.ui.button(label="Import Story history", row=1)
     async def import_form(self, interaction, button):
-        await interaction.response.send_modal(AdminForm(self, "Archive historical Stories", [
-            ("Connection ID", True, None),
-            ("Start date UTC (optional)", False, None),
-            ("End date UTC (optional)", False, None),
-            ("Type IMPORT or ALL", True, None),
-        ], self.import_stories))
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        entries = [(row["label"], row["id"]) for row in await self.repo.authorized_connections()]
+        if not entries:
+            await interaction.edit_original_response(content="Connect a Realm first.")
+            return
+
+        async def choose(selected, identifier):
+            async def submit(submitted, start, end):
+                if bool(start) != bool(end):
+                    raise ValueError("Enter both dates or leave both blank for all available history.")
+                async def archive(confirmed):
+                    await confirmed.response.defer()
+                    await self.import_stories(confirmed, identifier, start, end, "IMPORT" if start else "ALL")
+                await submitted.edit_original_response(content="Archive this Story history without creating Discord posts?",
+                                                       view=ConfirmOperation(submitted, archive))
+
+            await selected.response.send_modal(AdminForm(self, "Archive historical Stories", [
+                ("Start date UTC (YYYY-MM-DD)", False, None),
+                ("End date UTC (YYYY-MM-DD)", False, None),
+            ], submit))
+
+        await interaction.edit_original_response(content="Choose a Realm to archive.",
+                                                 view=PagedSelection(interaction, entries, choose))
 
     async def import_stories(self, interaction, connection, start, end, confirmation):
         from datetime import date, datetime, time, timedelta, timezone
@@ -402,14 +396,13 @@ class MinecraftAdminView(ScopedAdminView):
             self.repo, channel, int(connection), settings, history=True, since=since, until=until,
         )
         await self.repo.audit(self.actor, "import_story_history", str(connection))
-        await interaction.edit_original_response(content=f"Reviewed {count} Stories for archival. Discord history was left untouched.")
+        await interaction.edit_original_response(content=f"Reviewed {count} Stories for archival. Discord history was left untouched.", view=None)
 
 
     @discord.ui.button(label="Realm staff", row=1)
     async def staff(self, interaction, button):
-        await interaction.response.send_modal(AdminForm(self, "Delegate Realm operations", [
-            ("Discord role ID", True, None), ("grant or revoke", True, None),
-        ], self.set_staff))
+        await interaction.response.send_message("Select an eligible Discord role.",
+                                                view=RealmStaffPicker(interaction, self), ephemeral=True)
 
     async def set_staff(self, interaction, role_id, action):
         if action not in {"grant", "revoke"}:
@@ -419,6 +412,32 @@ class MinecraftAdminView(ScopedAdminView):
             raise ValueError("Choose an assignable staff role in this guild")
         await self.repo.set_staff_role(self.actor, role.id, action == "grant")
         await interaction.edit_original_response(content="Realm staff assignment saved.")
+
+
+class RealmStaffPicker(ScopedAdminView):
+    def __init__(self, interaction, admin):
+        super().__init__(interaction)
+        self.admin = admin
+        self.role = None
+        self.grant.disabled = self.revoke.disabled = True
+
+    @discord.ui.select(cls=discord.ui.RoleSelect, placeholder="Realm staff role")
+    async def choose(self, interaction, select):
+        self.role = select.values[0].id
+        self.grant.disabled = self.revoke.disabled = False
+        await interaction.response.edit_message(view=self)
+
+    async def apply(self, interaction, action):
+        await interaction.response.defer()
+        await self.admin.set_staff(interaction, self.role, action)
+
+    @discord.ui.button(label="Grant")
+    async def grant(self, interaction, button):
+        await self.apply(interaction, "grant")
+
+    @discord.ui.button(label="Revoke")
+    async def revoke(self, interaction, button):
+        await self.apply(interaction, "revoke")
 
 
 class ConfirmOperation(ScopedAdminView):
