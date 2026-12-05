@@ -55,7 +55,19 @@ class LevelingOptions(ScopedAdminView):
         await interaction.edit_original_response(content=message, view=ConfirmOperation(interaction, activate),
                                                  allowed_mentions=discord.AllowedMentions.none())
 
-    @discord.ui.button(label="Review reward bindings")
+    @discord.ui.button(label="Paste reward list", row=4)
+    async def paste_rewards(self, interaction, button):
+        from .bulk_rewards import RewardBulkModal
+
+        await interaction.response.send_modal(RewardBulkModal(self, upload=False))
+
+    @discord.ui.button(label="Upload rewards CSV", row=4)
+    async def upload_rewards(self, interaction, button):
+        from .bulk_rewards import RewardBulkModal
+
+        await interaction.response.send_modal(RewardBulkModal(self, upload=True))
+
+    @discord.ui.button(label="Current reward roles")
     async def rewards(self, interaction, button):
         from utils.minecraft.admin import PagedSelection
 
@@ -79,8 +91,8 @@ class LevelingOptions(ScopedAdminView):
                 ("Reward level", True, str(row["threshold"])), ("Rank name", True, row["role_name"] or "Rank"),
                 ("edit or remove", True, "edit"),
             ], save))
-        entries = [(f'Level {row["threshold"]} · {row["role_name"] or "Reward"}', row) for row in rows]
-        await interaction.edit_original_response(content="Select a reward definition.",
+        entries = [(f'{row["xp"]:,} XP · {row["role_name"] or "Reward"}', row) for row in rows]
+        await interaction.edit_original_response(content="Current reward roles and XP thresholds. Select a role to edit or remove its binding.",
                                                  view=PagedSelection(interaction, entries, select))
 
     @discord.ui.select(cls=discord.ui.RoleSelect, placeholder="Add reward binding for a role", row=2)

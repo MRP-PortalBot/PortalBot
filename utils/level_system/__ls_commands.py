@@ -223,9 +223,9 @@ class LevelSystemCommands(commands.GroupCog, name="levels"):
         embed.add_field(name="Rank", value=f"#{rank}")
         if core:
             bindings = await CoreLevels(core).reward_bindings(interaction.guild_id)
-            eligible = [row for row in bindings if row["threshold"] <= current_level and row["role_name"]]
+            eligible = [row for row in bindings if row["xp"] <= current_score and row["role_name"]]
             if eligible:
-                rank_name = max(eligible, key=lambda row: (row["threshold"], row["role_id"]))["role_name"]
+                rank_name = max(eligible, key=lambda row: (row["xp"], row["role_id"]))["role_name"]
                 embed.add_field(name="Level title", value=rank_name[:1024])
         embed.add_field(name="XP to Next Level", value=str(to_next))
 

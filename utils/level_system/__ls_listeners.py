@@ -29,19 +29,22 @@ class LevelSystemListener(commands.Cog):
             if not isinstance(message.author, discord.Member) or message.author.bot or message.guild.id not in BETA_TEST_CHANNELS:
                 return
             repository = CoreLevels(core)
-            new_level = await repository.award_message_xp(
+            award = await repository.award_message_xp(
                 message.guild.id, message.author.id, message.channel.id,
                 message.author.display_name, message.author.nick, (role.id for role in message.author.roles),
             )
-            if new_level is not None:
+            if award is not None:
+                xp, new_level = award
                 from .rewards import LevelRewards
 
                 rewards = await LevelRewards.for_guild(core, message.guild)
                 if rewards:
                     try:
-                        await rewards.apply(message.author, new_level)
+                        await rewards.apply(message.author, xp)
                     except discord.HTTPException as error:
                         _log.warning("Level reward unavailable (HTTP %s)", error.status)
+                if new_level is None:
+                    return
                 settings = await repository.earning_options(message.guild.id)
                 destination = settings.get("announcement_channel", message.channel.id)
                 if not settings["announce"] or destination != BETA_TEST_CHANNELS[message.guild.id]:

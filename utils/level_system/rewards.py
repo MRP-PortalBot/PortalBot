@@ -58,19 +58,19 @@ class LevelRewards:
         mappings = [row for row in await repo.reward_bindings(guild.id) if row["role_id"] in roles]
         return cls(database, guild, roles, mappings)
 
-    def changes(self, member, level):
-        eligible = [(mapping["threshold"], mapping["role_id"]) for mapping in self.mappings
-                    if mapping["threshold"] <= level]
+    def changes(self, member, xp):
+        eligible = [(mapping["xp"], mapping["role_id"]) for mapping in self.mappings
+                    if mapping["xp"] <= xp]
         desired = max(eligible)[1] if eligible else None
         owned = {role.id for role in member.roles if role.id in self.roles}
         return self.roles.get(desired) if desired not in owned else None, [
             self.roles[role_id] for role_id in sorted(owned) if role_id != desired
         ]
 
-    async def apply(self, member, level):
+    async def apply(self, member, xp):
         if member.guild.id != self.guild.id or member.bot or member == self.guild.owner:
             return False
-        addition, removals = self.changes(member, level)
+        addition, removals = self.changes(member, xp)
         if addition:
             await member.add_roles(addition, reason="PortalBot Beta level rewards")
             await self.repository.record_reward(self.guild.id, member.id, addition.id, uuid4().hex)
@@ -84,12 +84,12 @@ class LevelRewards:
             member = self.guild.get_member(row["discord_id"])
             if not member or member.bot or member == self.guild.owner:
                 continue
-            addition, removals = self.changes(member, row["level"])
+            addition, removals = self.changes(member, row["xp"])
             if not (addition or removals):
                 continue
             if apply:
                 try:
-                    changed += await self.apply(member, row["level"])
+                    changed += await self.apply(member, row["xp"])
                 except discord.HTTPException:
                     failures += 1
             else:

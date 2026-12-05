@@ -10,6 +10,10 @@ from .core_configuration import BETA_TEST_CHANNELS, SYNTHETIC_ID_START, snowflak
 from .core_profiles import CoreProfiles
 
 
+def reward_level_xp(level):
+    return 0 if level == 0 else 1 if level == 1 else level ** 2 * 100
+
+
 class CoreLevels:
     def __init__(self, database):
         self._database = database
@@ -69,7 +73,9 @@ class CoreLevels:
                 VALUES(%s,%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE display_name=VALUES(display_name),
                 xp=VALUES(xp),level=VALUES(level),progress=VALUES(progress),last_message_at=VALUES(last_message_at)
                 """, (guild_id, member_id, display_name, xp, level, int(progress * 100), now))
-            return level if level > current["level"] else None
+            leveled_up = level > current["level"]
+            crossed = any(current["xp"] < target <= xp for target in policy.get("reward_xp", {}).values())
+            return (xp, level if leveled_up else None) if leveled_up or crossed else None
 
         return await self._database.transaction(operation)
 
@@ -110,8 +116,50 @@ class CoreLevels:
     async def reward_bindings(self, guild_id):
         if guild_id not in BETA_TEST_CHANNELS:
             raise PermissionError("Leveling is outside the approved Beta guilds.")
-        return await self._database.fetch("""SELECT role_id,threshold,role_name FROM level_role_thresholds
-            WHERE guild_id=%s ORDER BY threshold,role_id""", (guild_id,))
+        bindings = await self._database.fetch("""SELECT r.role_id,r.threshold,r.role_name,s.earning_policy
+            FROM level_role_thresholds r LEFT JOIN level_settings s ON s.guild_id=r.guild_id
+            WHERE r.guild_id=%s ORDER BY r.threshold,r.role_id""", (guild_id,))
+        for row in bindings:
+            policy = json.loads(row.pop("earning_policy") or "{}")
+            row["xp"] = policy.get("reward_xp", {}).get(f'{row["role_id"]}:{row["threshold"]}',
+                                                       reward_level_xp(row["threshold"]))
+        return sorted(bindings, key=lambda row: (row["xp"], row["role_id"]))
+
+    async def add_reward_batch(self, guild_id, actor, entries):
+        guild_id, actor = map(snowflake, (guild_id, actor))
+        if guild_id not in BETA_TEST_CHANNELS or actor >= SYNTHETIC_ID_START:
+            raise PermissionError("Leveling is outside approved Beta.")
+
+        def operation(conn):
+            rows(conn, "SELECT guild_id FROM guilds WHERE guild_id=%s FOR UPDATE", (guild_id,))
+            found = rows(conn, "SELECT earning_policy FROM level_settings WHERE guild_id=%s FOR UPDATE", (guild_id,))
+            policy = json.loads(found[0]["earning_policy"] or "{}") if found else {}
+            targets = policy.setdefault("reward_xp", {})
+            added = 0
+            for role_id, name, xp in entries:
+                if not 1 <= xp < 2**31 or not 1 <= len(name) <= 100:
+                    raise ValueError("Reward XP or role name is invalid.")
+                level = calculate_level(xp)[0]
+                matches = rows(conn, """SELECT role_name FROM level_role_thresholds
+                    WHERE guild_id=%s AND role_id=%s AND threshold=%s FOR UPDATE""", (guild_id, role_id, level))
+                key = f"{role_id}:{level}"
+                if matches:
+                    if matches[0]["role_name"] == name and targets.get(key, reward_level_xp(level)) == xp:
+                        continue
+                    raise ValueError(f"{name} already has a binding in that level. Edit the current binding first.")
+                rows(conn, "INSERT INTO level_role_thresholds(guild_id,role_id,threshold,role_name) VALUES(%s,%s,%s,%s)",
+                     (guild_id, snowflake(role_id), level, name))
+                targets[key] = xp
+                added += 1
+            if added:
+                rows(conn, """INSERT INTO level_settings(guild_id,earning_policy) VALUES(%s,%s)
+                    ON DUPLICATE KEY UPDATE earning_policy=VALUES(earning_policy)""", (guild_id, json.dumps(policy)))
+                rows(conn, """INSERT INTO audit_events(guild_id,actor_id,category,action,target_key,current_value,occurred_at)
+                    VALUES(%s,%s,'levels','reward_bulk','reward_bindings',%s,UTC_TIMESTAMP(6))""",
+                    (guild_id, actor, json.dumps(entries)))
+            return added
+
+        return await self._database.transaction(operation)
 
     async def update_reward_binding(self, guild_id, actor, role_id, threshold, name, *, previous=None, remove=False):
         guild_id, actor, role_id = map(snowflake, (guild_id, actor, role_id))
@@ -133,6 +181,16 @@ class CoreLevels:
             if previous:
                 rows(conn, "DELETE FROM level_role_thresholds WHERE guild_id=%s AND role_id=%s AND threshold=%s",
                      (guild_id, role_id, previous["threshold"]))
+            if previous:
+                saved = rows(conn, "SELECT earning_policy FROM level_settings WHERE guild_id=%s FOR UPDATE", (guild_id,))
+                if saved:
+                    policy = json.loads(saved[0]["earning_policy"] or "{}")
+                    targets = policy.get("reward_xp", {})
+                    target_key = f'{role_id}:{previous["threshold"]}'
+                    if target_key in targets and (remove or previous["threshold"] != threshold):
+                        del targets[target_key]
+                        rows(conn, "UPDATE level_settings SET earning_policy=%s WHERE guild_id=%s",
+                             (json.dumps(policy), guild_id))
             if not remove:
                 rows(conn, "INSERT INTO level_role_thresholds(guild_id,role_id,threshold,role_name) VALUES(%s,%s,%s,%s)",
                      (guild_id, role_id, threshold, name))

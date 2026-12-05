@@ -124,9 +124,14 @@ async def leveling_input(wizard, interaction, repository, field):
         async def edit(clicked):
             await action.callback(clicked)
         wizard.add_item(PanelButton(action.label, edit, row=3))
+    if field == "rewards":
+        for bulk in (view.paste_rewards, view.upload_rewards):
+            async def submit(clicked, action=bulk):
+                await action.callback(clicked)
+            wizard.add_item(PanelButton(bulk.label, submit, row=3))
     if field in {"rewards", "add_reward"}:
         bindings = await levels.reward_bindings(wizard.guild_id)
-        return ", ".join(f'{row["role_name"] or row["role_id"]} · level {row["threshold"]}' for row in bindings[:10]) or "No reward bindings"
+        return ", ".join(f'{row["role_name"] or row["role_id"]} · {row["xp"]:,} XP' for row in bindings[:10]) or "No reward bindings"
     if field == "roles":
         return ", ".join(f"<@&{identifier}>" for identifier in settings.get("excluded_roles", ())) or "None"
     return "Enabled" if settings.get("announce" if field == "announcements" else field) else "Paused"
