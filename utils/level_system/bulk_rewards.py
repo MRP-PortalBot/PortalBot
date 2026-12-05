@@ -130,8 +130,11 @@ class RewardImportPreview(ConfirmOperation):
             color = self.colors[role if role is not None else name] if self.use_rainbow else ""
             safe_name = "'" + name if name.startswith(("=", "+", "-", "@")) else name
             writer.writerow([safe_name, xp, "Existing role" if role else "Create role", color])
-        with discord.File(io.BytesIO(output.getvalue().encode("utf-8")), "reward-import-preview.csv") as file:
+        file = discord.File(io.BytesIO(output.getvalue().encode("utf-8")), "reward-import-preview.csv")
+        try:
             await interaction.response.send_message(file=file, ephemeral=True)
+        finally:
+            file.close()
 
     async def apply(self, interaction):
         await self.save(interaction, self.use_rainbow, self.colors if self.use_rainbow else {})

@@ -71,11 +71,14 @@ class LevelingOptions(ScopedAdminView):
     async def download_template(self, interaction, button):
         from .bulk_rewards import DEFAULT_REWARDS_CSV
 
-        with discord.File(DEFAULT_REWARDS_CSV) as file:
+        file = discord.File(DEFAULT_REWARDS_CSV)
+        try:
             await interaction.response.send_message(
                 "Minecraft Realm Portal’s 80 default reward roles. Edit the role and XP columns, then use Upload rewards CSV.",
                 file=file, ephemeral=True,
             )
+        finally:
+            file.close()
 
     @discord.ui.button(label="Use default list", row=4)
     async def use_default_rewards(self, interaction, button):
