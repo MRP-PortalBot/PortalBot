@@ -13,10 +13,11 @@ import discord
 
 from utils.database.core_configuration import BETA_MINECRAFT_CHANNELS, CoreConfiguration
 from utils.database.core_minecraft import CoreMinecraft
-from .bedrock.errors import RealmsError
-from .daily_timeline import UTC, aggregate, duration, fallback, render, window
+from .bedrock.errors import HTTPFailure, RealmsError
+from .daily_timeline import UTC, aggregate, render, season_title, window
 from .activity_credit import credited_totals
 from .leaderboard_image import render_page
+from .live_presentation import metrics_embed, stored_panel
 from .stories_feed import artwork_file, event_reference, render_feed
 
 
@@ -72,7 +73,7 @@ class LeaderboardBrowse(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="Browse", custom_id="portalbot:minecraft:leaderboard:browse:v1")
+    @discord.ui.button(label="Browse leaderboard", custom_id="portalbot:minecraft:leaderboard:browse:v1")
     async def browse(self, interaction, button):
         if (BETA_MINECRAFT_CHANNELS.get(interaction.guild_id) != interaction.channel_id
                 or not await interaction.client.core_module_enabled(interaction.guild_id, "minecraft")):
@@ -85,8 +86,13 @@ class LeaderboardBrowse(discord.ui.View):
             return
         guild = discord.Object(id=interaction.guild_id)
         group = interaction.client.tree.get_command("minecraft", guild=guild)
-        connection = str(publication["connection_id"]) if publication["connection_id"] else None
-        await group.leaderboard.callback(group, interaction, publication["scope"], int(publication["season"]) if publication["season"] is not None else None, connection)
+        origin = publication["connection_id"]
+        connection = (str(origin) if publication["connection_id"]
+                      and (publication["realm_only"] or publication["scope"] not in {"current", "historical"}) else None)
+        options = await repo.publication_options("leaderboard", origin)
+        await group.show_leaderboard(interaction, publication["scope"],
+                                     int(publication["season"]) if publication["season"] is not None else None,
+                                     connection, options=options)
 
 
 class MinecraftPublications:
@@ -94,21 +100,26 @@ class MinecraftPublications:
         self.runtime = runtime
         self.bot = runtime.bot
         self.lock = asyncio.Lock()
+        self.report_lock = asyncio.Lock()
         self.last = {}
         self.checked = {}
+        self.metrics = {}
+        self.metrics_retry = {}
 
     async def run(self):
         await self.bot.wait_until_ready()
+        await asyncio.gather(self.run_lane("live", 15), self.run_lane("reports", 300))
+
+    async def run_lane(self, lane, interval):
         while not self.bot.is_closed():
             began = time.monotonic()
             for guild_id in BETA_MINECRAFT_CHANNELS:
                 try:
-                    if not await self.bot.core_module_enabled(guild_id, "minecraft"):
-                        continue
-                    await self.update(guild_id)
+                    if await self.bot.core_module_enabled(guild_id, "minecraft"):
+                        await self.update(guild_id, lane=lane)
                 except Exception as error:
-                    log.warning("Minecraft cycle skipped in authorized guild (%s)", type(error).__name__)
-            await asyncio.sleep(max(1, min(300 - (time.monotonic() - began), 300 - time.time() % 300)))
+                    log.warning("Minecraft %s cycle skipped in authorized guild (%s)", lane, type(error).__name__)
+            await asyncio.sleep(max(1, min(interval - (time.monotonic() - began), interval - time.time() % interval)))
 
     async def channel(self, guild_id):
         channel_id = BETA_MINECRAFT_CHANNELS[guild_id]
@@ -130,7 +141,9 @@ class MinecraftPublications:
         if now - self.checked.get(identifier, float("-inf")) >= 1800:
             self.checked = {item: stamp for item, stamp in self.checked.items() if now - stamp < 1800}
             try:
-                await channel.fetch_message(record["message_id"])
+                message = await channel.fetch_message(record["message_id"])
+                if message.author.id != self.bot.user.id:
+                    raise ValueError("The recorded publication does not belong to PortalBot Beta.")
             except discord.NotFound as error:
                 if error.code != 10008:
                     raise
@@ -142,13 +155,12 @@ class MinecraftPublications:
     async def deliver(self, repo, channel, kind, key, connection, *, embed=None, file=None, day=None, view=None, mention=None, signature=None):
         if channel.id != BETA_MINECRAFT_CHANNELS[repo.guild_id] or channel.guild.id != repo.guild_id:
             raise ValueError("Publication destination is outside the Beta policy")
-        signature = signature or signature_for(embed.to_dict() if embed else None)
+        signature = signature or signature_for("captain-parity-v1", embed.to_dict() if embed else None)
         if not await self.needs_update(repo, channel, kind, key, signature):
             return
-        marker = "PortalBot ref " + sha256(f"{repo.guild_id}:{kind}:{key}".encode()).hexdigest()[:16]
-        embed = embed or discord.Embed()
-        footer = embed.footer.text or ""
-        embed.set_footer(text=f"{footer[:2000]} · {marker}" if footer else marker)
+        identity = sha256(f"{repo.guild_id}:{kind}:{key}".encode()).hexdigest()
+        nonce = identity[:24]
+        marker = "PortalBot ref " + identity[:16]
         created, message_id = await repo.reserve_publication(kind, key, connection, day)
         if not created and message_id is None:
             pending = await repo.pending_publication(kind, key)
@@ -156,7 +168,8 @@ class MinecraftPublications:
                 try:
                     matches = [message.id async for message in channel.history(limit=200, after=pending.replace(tzinfo=UTC))
                                if message.author.id == self.bot.application_id and
-                               any((part.footer.text or "").endswith(marker) for part in message.embeds)]
+                               (str(message.nonce or "") == nonce or
+                                any((part.footer.text or "").endswith(marker) for part in message.embeds))]
                 except discord.HTTPException:
                     matches = []
                 if len(matches) == 1:
@@ -171,15 +184,19 @@ class MinecraftPublications:
             allowed = discord.AllowedMentions(everyone=False, roles=False, users=[mention] if mention else False,
                                               replied_user=False)
             message = await channel.send(content=mention.mention if mention else None, embed=embed, view=view,
-                                         allowed_mentions=allowed, **options)
+                                         allowed_mentions=allowed, nonce=nonce, **options)
             await repo.finish_publication(kind, key, message.id)
         if created or message_id:
             await repo.record_publication_signature(kind, key, signature)
 
-    async def update(self, guild_id, *, force=False):
+    async def update(self, guild_id, *, force=False, lane=None):
+        if lane is None:
+            await asyncio.gather(self.update(guild_id, force=force, lane="live"),
+                                 self.update(guild_id, force=force, lane="reports"))
+            return
         from .commands import get_activity
 
-        async with self.lock:
+        async with self.lock if lane == "live" else self.report_lock:
             channel = await self.channel(guild_id)
             repo = CoreMinecraft(self.bot.core_database, guild_id)
             configuration = CoreConfiguration(repo.database)
@@ -189,7 +206,7 @@ class MinecraftPublications:
             branding = await configuration.branding(guild_id, "minecraft")
             for row in await repo.publication_configs():
                 settings, kind, identifier = row["details"], row["kind"], row["connection_id"]
-                if not settings.get("enabled"):
+                if not settings.get("enabled") or (lane == "live") != (kind in {"panel", "metrics"}):
                     continue
                 selected = connections.get(identifier)
                 try:
@@ -200,10 +217,10 @@ class MinecraftPublications:
                 today = now.date()
                 key = f"{kind}:{identifier or 'community'}"
                 after_daily_time = now.strftime("%H:%M") >= settings.get("time", "00:05")
-                tick = (today, now.hour, now.minute // 5, after_daily_time) if kind == "timeline" else None
+                tick = (today, now.hour, now.minute // 5, after_daily_time) if kind in {"timeline", "leaderboard", "story"} else None
                 if tick and not force and self.last.get((guild_id, key)) == tick:
                     continue
-                title = settings.get("title") or branding.get("author_name") or channel.guild.name
+                title = settings.get("title") or branding.get("author_name") or prefs.get("display_name") or channel.guild.name
                 try:
                     if kind == "story" and self.runtime.enabled and selected and selected["state"] == "authorized":
                         await self.stories(repo, channel, identifier, settings)
@@ -211,39 +228,7 @@ class MinecraftPublications:
                         embed = await self.render_metrics(repo, identifier, title)
                         await self.deliver(repo, channel, "panel", key, identifier, embed=embed)
                     elif kind == "panel" and selected:
-                        snapshot = await repo.status(identifier)
-                        description = "No stored observation."
-                        if snapshot and snapshot["observed_at"]:
-                            when = snapshot["observed_at"].replace(tzinfo=UTC)
-                            xuids = json.loads(snapshot["online_xuids"])
-                            linked = await repo.player_names(xuids)
-                            cached = await repo.cached_player_names(identifier)
-                            estimates = await repo.current_online_estimates(identifier, snapshot)
-                            names = []
-                            for xuid in map(str, xuids):
-                                player = linked.get(xuid, {})
-                                member = channel.guild.get_member(player.get("discord_id"))
-                                name = member.display_name if member else player.get("gamertag") or cached.get(xuid) or fallback(xuid)
-                                name = discord.utils.escape_markdown(name)
-                                if xuid in estimates:
-                                    name += f" · observed online for {duration(estimates[xuid])}"
-                                names.append(name)
-                            roster = "\n".join(names)[:3000]
-                            description = f"Last observed {discord.utils.format_dt(when, 'R')} · {len(xuids)} online"
-                            if roster:
-                                description += "\n\n" + roster
-                        embed = discord.Embed(title=f"{title} · {selected['label']}"[:256], description=description,
-                                              color=branding.get("color", 0x55AA55))
-                        if snapshot and snapshot.get("outcome") != "success":
-                            embed.add_field(name="Latest roster attempt",
-                                            value=(snapshot.get("outcome") or "Unavailable").replace("_", " "))
-                        health = await repo.realm_health(identifier)
-                        if health:
-                            observed = health["updated_at"].replace(tzinfo=UTC)
-                            embed.add_field(name="Realm service", value=f'{health["state"]} · {discord.utils.format_dt(observed, "R")}')
-                        embed.set_footer(text=f"Realm connection · {selected['state']}")
-                        if branding.get("thumbnail"):
-                            embed.set_thumbnail(url=branding["thumbnail"])
+                        embed = await stored_panel(repo, channel.guild, selected, title)
                         await self.deliver(repo, channel, kind, key, identifier, embed=embed, view=PanelControls())
                     elif kind == "timeline":
                         days = [today]
@@ -251,22 +236,28 @@ class MinecraftPublications:
                             days.insert(0, today - timedelta(days=1))
                         for day in days:
                             start, end = window(day, zone)
-                            activity, names, _, _ = await get_activity(repo, channel.guild, zone, None, selected, start, end)
+                            day_season = await repo.season_for_day(day)
+                            scoped = selected if settings.get("realm_only") or not day_season else None
+                            activity, names, _, _ = await get_activity(repo, channel.guild, zone, day_season,
+                                                                        scoped, start, min(end, now), runtime=self.runtime)
+                            observed = await repo.latest_observation(scoped["id"] if scoped else None, season=day_season)
                             groups, _, _ = aggregate(activity, day, zone)
                             from .daily_timeline import timeline_pages
 
                             pages = list(timeline_pages(groups, settings.get("minimum", 0)))
                             for index, page in enumerate(pages, 1):
                                 report_key = f"{key}:{day}" if index == 1 else f"{key}:{day}:page:{index}"
-                                digest = signature_for(page, page.credits, names, title, settings, day, str(zone), season,
-                                                       index, len(pages))
+                                subtitle = (await repo.season_display_name(day_season)
+                                            if day_season and settings.get("season_name", True) else "")
+                                digest = signature_for("captain-parity-v1", page, page.credits, names, title, settings,
+                                                       day, str(zone), day_season, subtitle, bool(observed), index, len(pages))
                                 if not await self.needs_update(repo, channel, kind, report_key, digest):
                                     continue
-                                subtitle = season["name"] if season and settings.get("season_name", True) else ""
                                 if len(pages) > 1:
                                     subtitle = f"{subtitle} · Page {index}/{len(pages)}".strip(" ·")
                                 image = await asyncio.to_thread(
-                                    render, day, page, names, zone=zone, community_title=title,
+                                    render, day, page, names, observed, zone=zone,
+                                    community_title=season_title(title, day_season if settings.get("season_name", True) else None),
                                     background=settings.get("background", "#101a25"),
                                     accent=settings.get("accent", "#f6b46d"),
                                     show_summary=settings.get("summary", True), subtitle=subtitle,
@@ -288,27 +279,29 @@ class MinecraftPublications:
                             start, _ = window(today.replace(day=1), zone)
                         elif settings.get("scope") == "weekly":
                             start, _ = window(today - timedelta(days=today.weekday()), zone)
+                        scoped = selected if settings.get("realm_only") or not selected_season else None
                         activity, names, start, end = await get_activity(
-                            repo, channel.guild, zone, selected_season, selected, start, now,
+                            repo, channel.guild, zone, selected_season, scoped, start, now, runtime=self.runtime,
                         )
                         totals = credited_totals(activity, lo=start, hi=end)
                         ranking = sorted((xuid for xuid in totals if totals[xuid] >= settings.get("minimum", 0) * 60),
                                          key=lambda xuid: (-totals[xuid], xuid))
-                        lines = [f"{i}. {discord.utils.escape_markdown(names.get(xuid, fallback(xuid)))} · {duration(totals[xuid])}"
-                                 for i, xuid in enumerate(ranking[:10], 1)]
-                        subtitle = selected_season["name"] if selected_season else {
-                            "monthly": "This month", "weekly": "This week",
-                        }.get(scope, "Lifetime")
-                        observed = await repo.latest_observation(identifier)
-                        embed = discord.Embed(title=f"{title} · {subtitle}"[:256],
-                                              description="\n".join(lines) or "No qualifying stored activity.")
+                        subtitle = (f'{await repo.season_display_name(selected_season)} · All-Time Credited Playtime' if selected_season else {
+                            "monthly": "This Month · Credited Playtime", "weekly": "This Week · Credited Playtime",
+                        }.get(scope, "Lifetime Credited Playtime"))
+                        if scoped:
+                            subtitle = f'{subtitle} · {scoped["label"]}'
+                        observed = await repo.latest_observation(scoped["id"] if scoped else None, season=selected_season)
+                        heading = season_title(title, selected_season)
+                        embed = discord.Embed()
                         entries = [(xuid, totals[xuid]) for xuid in ranking]
-                        digest = signature_for(entries, names, embed.to_dict(), settings.get('background'), settings.get('accent'))
+                        digest = signature_for("captain-parity-v1", entries, names, heading, subtitle,
+                                               settings.get("background"), settings.get("accent"), bool(observed))
                         if not await self.needs_update(repo, channel, kind, key, digest):
                             continue
                         image = await asyncio.to_thread(
                             render_page, (entries, names, observed),
-                            0, label=embed.title, zone=zone, background=settings.get('background', '#101a25'),
+                            0, label=heading, subtitle=subtitle, zone=zone, background=settings.get('background', '#101a25'),
                             highlight=settings.get('accent', '#f6b46d'),
                         )
                         embed.set_image(url="attachment://leaderboard.png")
@@ -325,24 +318,34 @@ class MinecraftPublications:
                         self.last[guild_id, key] = tick
 
     async def render_metrics(self, repo, identifier, title):
-        embed = discord.Embed(title=f"{title} · Realms Pro metrics"[:256])
-        try:
-            connections = await repo.authorized_connections(identifier)
-            if not connections:
-                raise ValueError("The Realm is no longer authorized.")
-            connection = connections[0]
-            async with self.runtime.account(repo.guild_id, self.bot.application_id, connection["account_ref"],
-                                            realm=str(connection["realm_id"])) as (service, principal, _):
-                snapshot = await service.client(principal).metrics()
-            if not snapshot.data.values:
-                embed.description = "Metrics are unavailable for this Realm."
-            else:
-                embed.timestamp = snapshot.observed_at
-                for name, value in snapshot.data.values.items():
-                    embed.add_field(name=name.removeprefix("server.").replace("-", " ").title(), value=str(value))
-        except (RealmsError, ValueError):
-            embed.description = "Pro metrics are unavailable. Check the Realm entitlement and account access."
-        return embed
+        key = (repo.guild_id, identifier)
+        now = time.monotonic()
+        retry, failures = self.metrics_retry.get(key, (0, 0))
+        available = False
+        if key not in self.metrics:
+            self.metrics[key] = await repo.last_metrics(identifier)
+        if now >= retry:
+            try:
+                connections = await repo.authorized_connections(identifier)
+                if not connections:
+                    raise ValueError("The Realm is no longer authorized.")
+                connection = connections[0]
+                async with asyncio.timeout(9), self.runtime.account(repo.guild_id, self.bot.application_id, connection["account_ref"],
+                                                realm=str(connection["realm_id"])) as (service, principal, _):
+                    snapshot = await service.client(principal).metrics()
+                if snapshot.data.online is None:
+                    raise ValueError("No current metrics.")
+                await repo.record_metrics(connection, snapshot)
+                self.metrics[key] = snapshot
+                self.metrics_retry.pop(key, None)
+                available = True
+            except (RealmsError, ValueError, TimeoutError) as error:
+                failures += 1
+                delay = min(900, 15 * 2 ** min(failures, 6))
+                if isinstance(error, HTTPFailure) and error.retry_after is not None:
+                    delay = max(delay, error.retry_after)
+                self.metrics_retry[key] = (now + delay, failures)
+        return metrics_embed(self.metrics.get(key), available, 15, community=title)
 
     async def stories(self, repo, channel, identifier, settings, *, history=False, since=None, until=None):
         rows = await repo.authorized_connections(identifier)

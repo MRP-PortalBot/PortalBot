@@ -16,7 +16,7 @@ from .activity_credit import ActivityRows, credited_totals
 from .presence import prefer_presence
 from .leaderboard_image import render_page
 from .admin import MinecraftAdminView
-from .daily_timeline import UTC, aggregate, duration, fallback, render, window
+from .daily_timeline import UTC, aggregate, duration, fallback, render, season_title, row_names, window
 
 
 def repository(interaction):
@@ -71,7 +71,7 @@ def reconcile_activity(records, presence):
     return combined
 
 
-async def get_activity(repo, guild, zone, season, selected, start=None, end=None):
+async def get_activity(repo, guild, zone, season, selected, start=None, end=None, *, runtime=None):
     if season:
         if season["starts_on"]:
             first = datetime.combine(season["starts_on"], time.min, zone)
@@ -85,14 +85,27 @@ async def get_activity(repo, guild, zone, season, selected, start=None, end=None
     records, samples = await asyncio.gather(repo.sessions(**args, zone=zone), repo.presence(**args))
     activity = await asyncio.to_thread(reconcile_activity, records, samples)
     xuids = sorted({row[0] for row in activity})
-    cached = await repo.cached_player_names(selected["id"] if selected else None)
-    names = {xuid: cached[xuid] for xuid in xuids if xuid in cached}
-    for offset in range(0, len(xuids), 500):
-        linked = await repo.player_names(xuids[offset:offset + 500])
-        for xuid, record in linked.items():
-            member = guild.get_member(record["discord_id"])
-            names[xuid] = member.display_name if member else record["gamertag"] or fallback(xuid)
+    names = await resolve_player_names(repo, guild, xuids, selected["id"] if selected else None)
+    if runtime:
+        missing = [xuid for xuid in xuids if not names.get(xuid, {}).get("gamertag")]
+        if missing:
+            for xuid, gamertag in (await runtime.historical_names(repo.guild_id, missing)).items():
+                names.setdefault(xuid, {})["gamertag"] = gamertag
     return activity, names, start, end
+
+
+async def resolve_player_names(repo, guild, xuids, connection_id=None):
+    cached = await repo.cached_player_names(connection_id)
+    names = {xuid: {"gamertag": cached[xuid]} for xuid in xuids if cached.get(xuid)}
+    for offset in range(0, len(xuids), 500):
+        for xuid, record in (await repo.player_names(xuids[offset:offset + 500])).items():
+            member = guild.get_member(record["discord_id"])
+            name = names.setdefault(xuid, {})
+            if record["gamertag"]:
+                name["gamertag"] = record["gamertag"]
+            if member:
+                name["discord"] = member.display_name
+    return names
 
 
 async def profile_playtime(interaction, member_id):
@@ -144,7 +157,7 @@ class LeaderboardPages(discord.ui.View):
         self.next.disabled = self.page == self.last
         start = 10 * self.page
         lines = [
-            f'{rank}. {discord.utils.escape_markdown(self.names.get(xuid, fallback(xuid)))} · {duration(seconds)}'
+            f'{rank}. {discord.utils.escape_markdown(row_names(xuid, self.names)[0])} · {duration(seconds)}'
             for rank, (xuid, seconds) in enumerate(self.rankings[start:start + 10], start + 1)
         ]
         embed = discord.Embed(title=self.title, description="\n".join(lines) or "No stored activity for this scope.")
@@ -268,12 +281,15 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
             if settings.get("timezone"):
                 zone = ZoneInfo(settings["timezone"])
             local_day = date.fromisoformat(day) if day else datetime.now(zone).date()
+            if selected_season is None:
+                selected_season = await repo.season_for_day(local_day)
             start, end = window(local_day, zone)
         except (ValueError, OverflowError, ZoneInfoNotFoundError) as error:
             await interaction.edit_original_response(content=str(error))
             return
         intervals, names, start, end = await get_activity(
-            repo, interaction.guild, zone, selected_season, selected, start, end,
+            repo, interaction.guild, zone, selected_season, selected, start, min(end, datetime.now(UTC)),
+            runtime=getattr(interaction.client, "minecraft_runtime", None),
         )
         if start >= end:
             await interaction.edit_original_response(content="This date is outside the selected season.")
@@ -282,20 +298,20 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
 
         groups, _, _ = aggregate(intervals, local_day, zone)
         pages = list(timeline_pages(groups, settings.get("minimum", 0)))
-        subtitle = selected_season["name"] if selected_season and settings.get("season_name", True) else (
+        subtitle = await repo.season_display_name(selected_season) if selected_season and settings.get("season_name", True) else (
             selected["label"] if selected else "Community"
         )
         files = []
+        observed = await repo.latest_observation(selected["id"] if selected else None, season=selected_season)
         try:
             for index, page in enumerate(pages[:10], 1):
                 image = await asyncio.to_thread(
-                    render, local_day, page, names, zone=zone,
-                    community_title=settings.get("title") or interaction.guild.name,
+                    render, local_day, page, names, observed, zone=zone,
+                    community_title=season_title(settings.get("title") or interaction.guild.name, selected_season),
                     background=settings.get("background", "#101a25"), accent=settings.get("accent", "#f6b46d"),
                     show_summary=settings.get("summary", True), subtitle=f"{subtitle} · Page {index}/{len(pages)}",
                 )
                 files.append(discord.File(io.BytesIO(image), f"timeline-{index}.png"))
-            observed = await repo.latest_observation(selected["id"] if selected else None)
             stamp = discord.utils.format_dt(observed, "R") if observed else "Unavailable"
             notice = "\nShowing the first 1,000 players. Select a Realm to narrow the view." if len(pages) > 10 else ""
             await interaction.edit_original_response(content=f"Last successful live observation · {stamp}{notice}",
@@ -314,6 +330,9 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
     ])
     async def leaderboard(self, interaction: discord.Interaction, scope: str = "current",
                           season: int | None = None, connection: str | None = None):
+        await self.show_leaderboard(interaction, scope, season, connection)
+
+    async def show_leaderboard(self, interaction, scope, season, connection, *, options=None):
         await interaction.response.defer(ephemeral=True)
         try:
             if scope == "historical" and season is None:
@@ -324,6 +343,13 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
         except ValueError as error:
             await interaction.edit_original_response(content=str(error))
             return
+        if options is None:
+            options = await repo.publication_options("leaderboard", selected["id"] if selected else None)
+        if options.get("timezone"):
+            try:
+                zone = ZoneInfo(options["timezone"])
+            except ZoneInfoNotFoundError:
+                pass
         today = datetime.now(zone).date()
         start = None
         if scope in {"monthly", "weekly"}:
@@ -331,12 +357,12 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
             start, _ = window(first, zone)
         intervals, names, start, end = await get_activity(
             repo, interaction.guild, zone, selected_season, selected, start, datetime.now(UTC),
+            runtime=getattr(interaction.client, "minecraft_runtime", None),
         )
         totals = credited_totals(intervals, lo=start, hi=end)
-        options = await repo.publication_options("leaderboard", selected["id"] if selected else None)
         rankings = sorted(((xuid, score) for xuid, score in totals.items()
                            if score >= options.get("minimum", 0) * 60), key=lambda item: (-item[1], item[0]))
-        label = selected_season["name"] if selected_season else {
+        label = await repo.season_display_name(selected_season) if selected_season else {
             "monthly": "This month", "weekly": "This week",
         }.get(scope, "Lifetime")
         if selected:
@@ -353,7 +379,7 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
         finally:
             file.close()
 
-    async def stored_status(self, interaction, connection, *, show_players):
+    async def stored_status(self, interaction, connection):
         await interaction.response.defer(ephemeral=True)
         repo = repository(interaction)
         connections = await repo.connections()
@@ -366,48 +392,20 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
         if selected is None:
             await interaction.edit_original_response(content="Choose a Realm connection or set a default in /configure minecraft.")
             return
-        snapshot = await repo.status(selected["id"])
-        embed = discord.Embed(title=selected["label"][:256])
-        if not snapshot or snapshot["observed_at"] is None:
-            embed.description = "No stored player observation is available."
-        else:
-            last = snapshot["observed_at"].replace(tzinfo=UTC)
-            xuids = tuple(dict.fromkeys(str(xuid) for xuid in json.loads(snapshot["online_xuids"])))
-            embed.description = f"Last stored observation {discord.utils.format_dt(last, 'R')}. Players observed online **{len(xuids)}**."
-            if show_players and xuids:
-                linked = await repo.player_names(xuids)
-                cached = await repo.cached_player_names(selected["id"])
-                estimates = await repo.current_online_estimates(selected["id"], snapshot)
-                names = []
-                for xuid in xuids:
-                    row = linked.get(xuid, {})
-                    member = interaction.guild.get_member(row.get("discord_id"))
-                    name = member.display_name if member else row.get("gamertag") or cached.get(xuid) or fallback(xuid)
-                    name = discord.utils.escape_markdown(name)
-                    if xuid in estimates:
-                        name += f" · observed online for {duration(estimates[xuid])}"
-                    names.append(name)
-                embed.add_field(name="Observed players", value="\n".join(sorted(names, key=str.casefold))[:1024], inline=False)
-        if snapshot and snapshot.get("outcome") not in (None, "success"):
-            embed.add_field(name="Latest observation", value=snapshot["outcome"].replace("_", " ").title())
-        if snapshot and snapshot.get("observed_at"):
-            age = datetime.now(UTC) - snapshot["observed_at"].replace(tzinfo=UTC)
-            if age > timedelta(seconds=45):
-                embed.add_field(name="Freshness", value="Stored roster is stale.")
-        health = await repo.realm_health(selected["id"])
-        if health:
-            observed = health["updated_at"].replace(tzinfo=UTC)
-            embed.add_field(name="Realm service", value=f'{health["state"]} · {discord.utils.format_dt(observed, "R")}')
-        embed.set_footer(text=f'Realm connection state · {selected["state"]}')
+        from .live_presentation import stored_panel
+
+        branding = await CoreConfiguration(repo.database).branding(repo.guild_id, "minecraft")
+        embed = await stored_panel(repo, interaction.guild, selected,
+                                   branding.get("author_name") or interaction.guild.name)
         await interaction.edit_original_response(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.command(description="Show the last stored player observation for a Realm.")
     async def status(self, interaction: discord.Interaction, connection: str | None = None):
-        await self.stored_status(interaction, connection, show_players=False)
+        await self.stored_status(interaction, connection)
 
     @app_commands.command(description="List players in the last stored observation for a Realm.")
     async def players(self, interaction: discord.Interaction, connection: str | None = None):
-        await self.stored_status(interaction, connection, show_players=True)
+        await self.stored_status(interaction, connection)
 
     async def staff(self, interaction):
         if interaction.permissions.administrator:

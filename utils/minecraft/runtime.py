@@ -40,6 +40,7 @@ class MinecraftRuntime:
         self.collection_locks = defaultdict(asyncio.Lock)
         self.next_poll = {}
         self.next_health = {}
+        self.gamertags = {}
         self.failures = {}
         self.sampling_services = {}
         self.collector = None
@@ -71,6 +72,7 @@ class MinecraftRuntime:
 
     async def close_sampling_service(self, key):
         entry = self.sampling_services.pop(key, None)
+        self.gamertags.pop(key, None)
         if entry:
             transport, service, _ = entry
             await service.close()
@@ -228,7 +230,7 @@ class MinecraftRuntime:
             if cached:
                 _, service, principal = cached
                 with service.store:
-                    return await self.observe_account(key, service.client(principal))
+                    return await self.observe_account(key, service, principal)
 
             directory = self.guild_directory(guild_id) / ref
             if not (directory / "account.realms.enc").is_file():
@@ -248,19 +250,57 @@ class MinecraftRuntime:
                 await transport.__aenter__()
                 service = RealmsService(config, transport, store)
                 self.sampling_services[key] = (transport, service, principal)
-                return await self.observe_account(key, service.client(principal))
+                return await self.observe_account(key, service, principal)
 
-    async def observe_account(self, key, client):
-        activity = await client.activities()
+    async def resolve_observed_names(self, key, service, principal, activity):
+        from dataclasses import replace
+        from .player_names import GamertagCache
+
+        if key not in self.gamertags:
+            self.gamertags[key] = GamertagCache(service.profile_client(principal), service.store)
+        missing = {player.xuid for realm in activity.data for player in realm.players
+                   if player.online is True and not player.name}
+        if not missing:
+            return activity
+        names = await self.gamertags[key].resolve(missing)
+        return replace(activity, data=tuple(replace(realm, players=tuple(
+            replace(player, name=names[player.xuid]) if not player.name and player.xuid in names else player
+            for player in realm.players)) for realm in activity.data))
+
+    async def historical_names(self, guild_id, xuids):
+        """Resolve observed XUIDs with an already-authorized Beta sampling account."""
+        if not self.enabled:
+            return {}
+        for key, entry in tuple(self.sampling_services.items()):
+            if key[0] != guild_id or self.locks[key].locked():
+                continue
+            _, service, principal = entry
+            async with self.locks[key]:
+                if self.sampling_services.get(key) is not entry:
+                    continue
+                from .player_names import GamertagCache
+
+                if key not in self.gamertags:
+                    self.gamertags[key] = GamertagCache(service.profile_client(principal), service.store)
+                with service.store:
+                    return await self.gamertags[key].resolve(xuids)
+        return {}
+
+    async def observe_account(self, key, service, principal):
+        client = service.client(principal)
         health = None
         if monotonic() >= self.next_health.get(key, 0):
-            self.next_health[key] = monotonic() + 300
+            self.next_health[key] = monotonic() + 15
             try:
                 realms = await client.list_realms()
-                health = {realm.id: realm.state for realm in realms.data}
+                health = {realm.id: (realm.state, realm.name) for realm in realms.data}
             except RealmsError:
-                health = {}
-        return activity, health
+                pass
+        try:
+            activity = await client.activities()
+        except RealmsError as error:
+            return error, health
+        return await self.resolve_observed_names(key, service, principal, activity), health
 
     async def collect_account(self, repo, ref, connections):
         key = (repo.guild_id, ref)
@@ -270,6 +310,12 @@ class MinecraftRuntime:
             self.next_poll[key] = monotonic() + 15
             try:
                 snapshot, health = await self.live_snapshot(repo.guild_id, ref)
+                if health is not None:
+                    for row in connections:
+                        if reading := health.get(str(row["realm_id"])):
+                            await repo.record_health(row, *reading)
+                if isinstance(snapshot, RealmsError):
+                    raise snapshot
             except RealmsError as error:
                 failures = self.failures.get(key, 0) + 1
                 self.failures[key] = failures
@@ -285,8 +331,6 @@ class MinecraftRuntime:
             batches = {activity.realm_id: activity.players for activity in snapshot.data}
             count = 0
             for row in connections:
-                if health is not None:
-                    await repo.record_health(row, health.get(str(row["realm_id"]), "Unavailable"))
                 players = batches.get(str(row["realm_id"]))
                 if players is None:
                     await repo.collection_result(row, "unobserved")

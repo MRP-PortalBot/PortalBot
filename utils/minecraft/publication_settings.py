@@ -12,10 +12,10 @@ from .admin import AdminForm, PagedSelection, ScopedAdminView
 PUBLICATION_TYPES = {"panel": "Realm status panel", "timeline": "Activity timeline",
                      "leaderboard": "Playtime leaderboard", "story": "Realm Stories", "metrics": "Realms Pro metrics"}
 FLAGS = {
-    "timeline": {"season_name": "Show season name", "summary": "Include activity summary"},
+    "timeline": {"realm_only": "Only the selected Realm", "season_name": "Show season name", "summary": "Include activity summary"},
     "story": {"screenshots": "Include screenshots", "mentions": "Allow linked author mentions",
               "gallery": "Stage gallery screenshots"},
-    "leaderboard": {"profile": "Include playtime on profiles"},
+    "leaderboard": {"realm_only": "Only the selected Realm", "profile": "Include playtime on profiles"},
 }
 SCOPES = {"current": "Current season", "historical": "Historical season", "weekly": "Weekly",
           "monthly": "Monthly", "lifetime": "Lifetime"}
@@ -28,7 +28,7 @@ class PublicationSettings(ScopedAdminView):
         self.original = existing
         self.values = {
             "enabled": True, "summary": True, "season_name": True, "screenshots": True, "profile": False,
-            "gallery": False, "mentions": False, "time": "00:05", "scope": "current", "minimum": 0,
+            "gallery": False, "mentions": False, "realm_only": False, "time": "00:05", "scope": "current", "minimum": 0,
             "title": "", "timezone": "", "categories": [], "background": "#101a25", "accent": "#f6b46d",
         } | {key: value for key, value in existing.items() if key != "pending_configuration"} | existing.get("pending_configuration", {})
         if not existing:

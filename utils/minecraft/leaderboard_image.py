@@ -19,7 +19,7 @@ def page_bounds(page, count):
     return min(max(0, page), pages-1), pages
 
 
-def render_page(data, page, *, label, zone=timezone.utc, background="#101a25", highlight="#f6b46d"):
+def render_page(data, page, *, label, subtitle="Credited Realm activity", zone=timezone.utc, background="#101a25", highlight="#f6b46d"):
     from PIL import Image, ImageDraw
     rows, names, updated = data
     page, pages = page_bounds(page, len(rows))
@@ -37,9 +37,9 @@ def render_page(data, page, *, label, zone=timezone.utc, background="#101a25", h
     draw.rectangle((12,12,1187,image.height-13),outline='#304658',width=2)
     for x in (12,1180):
         draw.rectangle((x,12,x+7,19),fill=highlight)
-    draw.text((30,25),fit(label, regular, 1100),font=regular,fill='#64cbe9')
+    draw.text((30,25),fit(label.upper(), regular, 1100),font=regular,fill='#64cbe9')
     draw.text((30,58),'PLAYTIME LEADERBOARD',font=title,fill='#e3edf5')
-    draw.text((30,104),'Credited Realm activity',font=regular,fill='#afc5d7')
+    draw.text((30,104),fit(subtitle, regular, 1100),font=regular,fill='#afc5d7')
     stats = [(str(len(rows)), 'OBSERVED PLAYERS'),
              (hours_minutes(sum(total for _,total in rows)), 'COMBINED ACTIVITY'),
              (hours_minutes(rows[0][1] if rows else 0), 'TOP PLAYER')]

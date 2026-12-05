@@ -45,6 +45,27 @@ class CoreMinecraft:
         """, args)
         return result[0] if result else None
 
+    async def season_display_name(self, season):
+        import re
+
+        canonical = season["name"]
+        records = await self.database.fetch("""SELECT c.label,JSON_VALUE(h.state,'$.name') AS realm_name
+            FROM season_realms sr JOIN realm_connections c ON c.guild_id=sr.guild_id AND c.id=sr.connection_id
+            LEFT JOIN realm_panel_sessions h ON h.guild_id=c.guild_id AND h.connection_id=c.id
+              AND h.session_key='realm_health'
+            WHERE sr.guild_id=%s AND sr.season_id=%s ORDER BY h.updated_at DESC,c.id""",
+            (self.guild_id, season["id"]))
+        for record in records:
+            for value in (record["realm_name"], record["label"]):
+                if not isinstance(value, str):
+                    continue
+                match = re.search(r"(?:\bseason\s*|\bs)(\d+)\s*[:|·–-]\s*(.+)$", value, re.IGNORECASE)
+                if match and int(match[1]) == season["season_number"]:
+                    provider_name = match[2].strip()
+                    if provider_name.casefold().startswith(canonical.casefold() + " "):
+                        return provider_name
+        return canonical
+
     async def sessions(self, *, connection_id=None, season=None, start=None, end=None, zone=timezone.utc):
         filters = ["s.guild_id=%s"]
         args = [self.guild_id]
@@ -115,16 +136,26 @@ class CoreMinecraft:
 
         await self.database.transaction(operation)
 
-    async def latest_observation(self, connection_id=None):
-        parameters = [self.guild_id]
-        by_connection = ""
+    async def latest_observation(self, connection_id=None, *, season=None):
+        filters = ["cs.guild_id=%s", "cs.job='collection'"]
+        args = [self.guild_id]
         if connection_id is not None:
-            by_connection = "AND connection_id=%s"
-            parameters.append(snowflake(connection_id))
-        result = await self.database.fetch(f"""SELECT MAX(last_success_at) AS observed
-            FROM realm_collection_state WHERE guild_id=%s AND job='collection' {by_connection}""", tuple(parameters))
+            filters.append("cs.connection_id=%s")
+            args.append(snowflake(connection_id))
+        if season is not None:
+            filters.append("""EXISTS (SELECT 1 FROM season_realms sr WHERE
+                sr.guild_id=cs.guild_id AND sr.connection_id=cs.connection_id AND sr.season_id=%s)""")
+            args.append(season["id"])
+        result = await self.database.fetch(f"""SELECT MAX(cs.last_success_at) AS observed
+            FROM realm_collection_state cs WHERE {" AND ".join(filters)}""", tuple(args))
         observed = result[0]["observed"] if result else None
         return observed.replace(tzinfo=timezone.utc) if observed else None
+
+    async def season_for_day(self, day):
+        result = await self.database.fetch("""SELECT id,season_number,name,starts_on,ends_on FROM community_seasons
+            WHERE guild_id=%s AND (starts_on IS NULL OR starts_on<=%s) AND (ends_on IS NULL OR ends_on>=%s)
+            ORDER BY (status='active') DESC,season_number DESC LIMIT 1""", (self.guild_id, day, day))
+        return result[0] if result else None
 
     async def status(self, connection_id):
         records = await self.database.fetch("""
@@ -154,13 +185,35 @@ class CoreMinecraft:
             (self.guild_id, identifier))
         return (json.loads(found[0]["state"]) | {"updated_at": found[0]["updated_at"]}) if found else None
 
-    async def record_health(self, connection, state):
+    async def record_health(self, connection, state, name=None):
         await self.database.transaction(lambda conn: rows(conn, """
             INSERT INTO realm_panel_sessions(guild_id,connection_id,session_key,state,updated_at)
             SELECT guild_id,id,'realm_health',%s,UTC_TIMESTAMP(6) FROM realm_connections
               WHERE guild_id=%s AND id=%s AND auth_ref=%s AND state='authorized'
             ON DUPLICATE KEY UPDATE state=VALUES(state),updated_at=VALUES(updated_at)
-        """, (json.dumps({"state": state}), self.guild_id, connection["id"], connection["auth_ref"])))
+        """, (json.dumps({"state": state, "name": name}), self.guild_id, connection["id"], connection["auth_ref"])))
+
+    async def last_metrics(self, identifier):
+        from utils.minecraft.bedrock.metrics import Metrics
+        from utils.minecraft.bedrock.models import Snapshot
+
+        found = await self.database.fetch("""SELECT state,updated_at FROM realm_panel_sessions
+            WHERE guild_id=%s AND connection_id=%s AND session_key='realm_metrics'""",
+            (self.guild_id, identifier))
+        if not found:
+            return None
+        data = json.loads(found[0]["state"])
+        return Snapshot(Metrics(data["online"], data["values"]), found[0]["updated_at"].replace(tzinfo=timezone.utc))
+
+    async def record_metrics(self, connection, snapshot):
+        await self.database.transaction(lambda conn: rows(conn, """
+            INSERT INTO realm_panel_sessions(guild_id,connection_id,session_key,state,updated_at)
+            SELECT guild_id,id,'realm_metrics',%s,%s FROM realm_connections
+              WHERE guild_id=%s AND id=%s AND auth_ref=%s AND state='authorized'
+            ON DUPLICATE KEY UPDATE state=VALUES(state),updated_at=VALUES(updated_at)
+        """, (json.dumps({"online": snapshot.data.online, "values": snapshot.data.values}),
+              snapshot.observed_at.astimezone(timezone.utc).replace(tzinfo=None),
+              self.guild_id, connection["id"], connection["auth_ref"])))
 
     async def current_online_estimates(self, connection_id, snapshot):
         if not snapshot or snapshot["outcome"] != "success" or not snapshot["observed_at"]:
@@ -570,7 +623,8 @@ class CoreMinecraft:
     async def leaderboard_for_message(self, message_id):
         found = await self.database.fetch("""
             SELECT p.connection_id,COALESCE(JSON_VALUE(c.details,'$.scope'),'current') AS scope,
-                   JSON_VALUE(c.details,'$.season') AS season
+                   JSON_VALUE(c.details,'$.season') AS season,
+                   JSON_EXTRACT(c.details,'$.realm_only')=JSON_EXTRACT('true','$') AS realm_only
             FROM realm_publications p JOIN realm_publications c
               ON c.guild_id=p.guild_id AND c.kind=p.kind AND (c.connection_id <=> p.connection_id)
             WHERE p.guild_id=%s AND p.channel_id=%s AND p.message_id=%s AND p.kind='leaderboard'
