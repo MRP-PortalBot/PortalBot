@@ -16,7 +16,7 @@ from .activity_credit import ActivityRows, credited_totals
 from .presence import prefer_presence
 from .leaderboard_image import render_page
 from .admin import MinecraftAdminView
-from .daily_timeline import UTC, aggregate, duration, fallback, render, season_title, row_names, window
+from .daily_timeline import UTC, aggregate, duration, fallback, render, season_title, window
 
 
 def repository(interaction):
@@ -133,13 +133,15 @@ async def profile_playtime(interaction, member_id):
 
 
 class LeaderboardPages(discord.ui.View):
-    def __init__(self, interaction, rankings, names, title, options, observed):
+    def __init__(self, interaction, rankings, names, heading, subtitle, options, observed, zone):
         super().__init__(timeout=300)
         self.owner_id = interaction.user.id
         self.guild_id = interaction.guild_id
         self.rankings = rankings
         self.names = names
-        self.title = title
+        self.heading = heading
+        self.subtitle = subtitle
+        self.zone = zone
         self.options = options
         self.observed = observed
         self.page = 0
@@ -155,18 +157,12 @@ class LeaderboardPages(discord.ui.View):
     def embed(self):
         self.previous.disabled = self.page == 0
         self.next.disabled = self.page == self.last
-        start = 10 * self.page
-        lines = [
-            f'{rank}. {discord.utils.escape_markdown(row_names(xuid, self.names)[0])} · {duration(seconds)}'
-            for rank, (xuid, seconds) in enumerate(self.rankings[start:start + 10], start + 1)
-        ]
-        embed = discord.Embed(title=self.title, description="\n".join(lines) or "No stored activity for this scope.")
-        embed.set_footer(text=f"Page {self.page + 1} of {self.last + 1} · Stored activity")
-        return embed
+        return discord.Embed()
 
     async def image(self):
         image = await asyncio.to_thread(
-            render_page, (self.rankings, self.names, self.observed), self.page, label=self.title, background=self.options.get("background", "#101a25"),
+            render_page, (self.rankings, self.names, self.observed), self.page, label=self.heading, subtitle=self.subtitle, zone=self.zone,
+            background=self.options.get("background", "#101a25"),
             highlight=self.options.get("accent", "#f6b46d"),
         )
         return discord.File(io.BytesIO(image), "leaderboard.png")
@@ -362,14 +358,18 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
         totals = credited_totals(intervals, lo=start, hi=end)
         rankings = sorted(((xuid, score) for xuid, score in totals.items()
                            if score >= options.get("minimum", 0) * 60), key=lambda item: (-item[1], item[0]))
-        label = await repo.season_display_name(selected_season) if selected_season else {
+        label = f"{await repo.season_display_name(selected_season)} · Season Credited Playtime" if selected_season else {
             "monthly": "This month", "weekly": "This week",
         }.get(scope, "Lifetime")
         if selected:
             label = f'{selected["label"]} · {label}'
-        observed = await repo.latest_observation(selected["id"] if selected else None)
-        view = LeaderboardPages(interaction, rankings, names, f'{options.get("title") or "Minecraft playtime"} · {label}'[:256],
-                                options, observed)
+        observed = await repo.latest_observation(selected["id"] if selected else None, season=selected_season)
+        configuration = CoreConfiguration(repo.database)
+        branding = await configuration.branding(repo.guild_id, "minecraft")
+        prefs = await configuration.preferences(repo.guild_id)
+        community = options.get("title") or branding.get("author_name") or prefs.get("display_name") or interaction.guild.name
+        view = LeaderboardPages(interaction, rankings, names, season_title(community, selected_season), label,
+                                options, observed, zone)
         embed = view.embed()
         embed.set_image(url="attachment://leaderboard.png")
         file = await view.image()

@@ -286,7 +286,7 @@ class MinecraftPublications:
                         totals = credited_totals(activity, lo=start, hi=end)
                         ranking = sorted((xuid for xuid in totals if totals[xuid] >= settings.get("minimum", 0) * 60),
                                          key=lambda xuid: (-totals[xuid], xuid))
-                        subtitle = (f'{await repo.season_display_name(selected_season)} · All-Time Credited Playtime' if selected_season else {
+                        subtitle = (f'{await repo.season_display_name(selected_season)} · Season Credited Playtime' if selected_season else {
                             "monthly": "This Month · Credited Playtime", "weekly": "This Week · Credited Playtime",
                         }.get(scope, "Lifetime Credited Playtime"))
                         if scoped:
