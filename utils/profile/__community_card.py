@@ -153,7 +153,7 @@ def image_asset(data, size):
             pass
 
 
-def community_rows(member, profile, fields, role_ids, *, core_score=None, use_core=False):
+def community_rows(member, profile, fields, role_ids, *, core_score=None, core_rewards=(), use_core=False):
     guild = member.guild
     if str(guild.id) != profile.guild_id or str(member.id) != profile.player.DiscordLongID:
         raise ValueError("Community card identity must belong to this member and server.")
@@ -176,7 +176,25 @@ def community_rows(member, profile, fields, role_ids, *, core_score=None, use_co
             values.update(level=[(f"{level:,}", None)], xp=[(f"{xp:,} XP", None)],
                           rank=[(f"#{core_score['rank']:,}", None)],
                           progress=[(XPProgress(xp, target, fraction), None)])
-        return {key: values[key] for key in fields if values.get(key)}
+            rewards = [(row, role) for row in core_rewards
+                       if (role := guild.get_role(row["role_id"])) is not None and safe_role(guild, role)]
+            if "roles" in fields:
+                owned = {role.id for role in member.roles}
+                displayed = set(role_ids)
+                for _, role in rewards:
+                    if role.id in owned and str(role.id) not in displayed:
+                        values["roles"].append((role.name, role.color.to_rgb() if role.color.value else None))
+                        displayed.add(str(role.id))
+                earned = next(((row, role) for row, role in reversed(rewards) if row["xp"] <= xp), None)
+                if earned and earned[1].id not in owned:
+                    row, role = earned
+                    values["roles"].append((f'Earned: {row["role_name"] or role.name}', None))
+            if "progress" in fields:
+                upcoming = next(((row, role) for row, role in rewards if row["xp"] > xp), None)
+                if upcoming:
+                    row, role = upcoming
+                    values["next_role"] = [(row["role_name"] or role.name, None)]
+        return {key: values[key] for key in (*fields, "next_role") if values.get(key)}
     for module, (keys, provider) in FIELD_PROVIDERS.items():
         selected = requested.intersection(keys)
         if selected and module_enabled(guild.id, module):
@@ -450,7 +468,7 @@ def render_community_card(
     return discord.File(output, filename="community_profile.png", description="\n".join(description)[:1024])
 
 
-async def generate_community_card(member, profile, *, own=False, core_data=None, realm_stats=None):
+async def generate_community_card(member, profile, *, own=False, core_data=None, realm_stats=None, core_rewards=()):
     guild = member.guild
     if core_data is not None:
         core_settings, core_branding, minecraft, score = core_data
@@ -461,7 +479,8 @@ async def generate_community_card(member, profile, *, own=False, core_data=None,
     ordering = json.loads(settings.ordering)
     fields = [key for key in [*ordering, *(key for key in FIELDS if key not in ordering)] if key in visible]
     values = community_rows(member, profile, fields, set(map(str, json.loads(settings.roles))),
-                            use_core=core_data is not None, core_score=score if core_data is not None else None)
+                            use_core=core_data is not None, core_score=score if core_data is not None else None,
+                            core_rewards=core_rewards)
     if realm_stats:
         values.update({key: [(value, None)] for key, value in realm_stats.items()})
         fields.extend(key for key in realm_stats if key not in fields)
