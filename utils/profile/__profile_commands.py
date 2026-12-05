@@ -849,8 +849,16 @@ async def setup(bot: commands.Bot):
     async def view_player_profile(interaction: discord.Interaction, member: discord.Member):
         await cog.show_member_card(interaction, member, "Community")
 
-    bot.tree.add_command(view_player_profile)
+    if getattr(bot, "core_database", None):
+        bot.tree.add_command(view_player_profile, guilds=[discord.Object(id=guild_id) for guild_id in BETA_TEST_CHANNELS])
+    else:
+        bot.tree.add_command(view_player_profile)
 
 
 async def teardown(bot):
-    bot.tree.remove_command("View Player Profile", type=discord.AppCommandType.user)
+    if getattr(bot, "core_database", None):
+        for guild_id in BETA_TEST_CHANNELS:
+            bot.tree.remove_command("View Player Profile", guild=discord.Object(id=guild_id),
+                                    type=discord.AppCommandType.user)
+    else:
+        bot.tree.remove_command("View Player Profile", type=discord.AppCommandType.user)

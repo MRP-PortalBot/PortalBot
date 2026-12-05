@@ -65,7 +65,10 @@ class BotManagementBootstrap(commands.Cog):
             return
         try:
             for command in await self.bot.tree.fetch_commands():
-                if command.name == "configure" and any(option.name in {"server", "guild", "minecraft"} and not option.options for option in command.options):
+                if command.name == "View Player Profile" and command.type == discord.AppCommandType.user:
+                    await command.delete()
+                    _log.info("Retired duplicate global View Player Profile registration removed from Beta.")
+                elif command.name == "configure" and any(option.name in {"server", "guild", "minecraft"} and not option.options for option in command.options):
                     await command.delete()
                     _log.info("Retired global /configure server registration removed from Beta.")
         except discord.HTTPException as error:
