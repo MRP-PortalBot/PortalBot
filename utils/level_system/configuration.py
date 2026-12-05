@@ -57,9 +57,22 @@ class LevelingOptions(ScopedAdminView):
 
     @discord.ui.button(label="Paste reward list", row=4)
     async def paste_rewards(self, interaction, button):
-        from .bulk_rewards import RewardBulkModal
+        import io
+        from .bulk_rewards import RewardBulkModal, current_rewards_csv
 
-        await interaction.response.send_modal(RewardBulkModal(self, upload=False))
+        bindings = await self.repository.reward_bindings(self.guild_id)
+        text = current_rewards_csv(interaction.guild, bindings)
+        if len(text.encode("utf-16-le")) // 2 > 4000:
+            file = discord.File(io.BytesIO(text.encode("utf-8")), "current-reward-roles.csv")
+            try:
+                await interaction.response.send_message(
+                    "The current list is too long for the paste field. Edit this CSV and use Upload rewards CSV.",
+                    file=file, ephemeral=True,
+                )
+            finally:
+                file.close()
+            return
+        await interaction.response.send_modal(RewardBulkModal(self, upload=False, current=text))
 
     @discord.ui.button(label="Upload rewards CSV", row=4)
     async def upload_rewards(self, interaction, button):

@@ -125,43 +125,45 @@ class CoreLevels:
                                                        reward_level_xp(row["threshold"]))
         return sorted(bindings, key=lambda row: (row["xp"], row["role_id"]))
 
-    async def add_reward_batch(self, guild_id, actor, entries, *, rainbow=None, created_roles=()):
+    async def replace_reward_list(self, guild_id, actor, entries, *, previous, rainbow, created_roles=()):
         guild_id, actor = map(snowflake, (guild_id, actor))
         if guild_id not in BETA_TEST_CHANNELS or actor >= SYNTHETIC_ID_START:
             raise PermissionError("Leveling is outside approved Beta.")
+        if len({item[0] for item in entries}) != len(entries):
+            raise ValueError("Use each Discord role only once in a full reward list.")
+        for role_id, name, xp in entries:
+            snowflake(role_id)
+            if not 1 <= xp < 2**31 or not 1 <= len(name) <= 255:
+                raise ValueError("Reward XP or rank name is invalid.")
 
         def operation(conn):
             rows(conn, "SELECT guild_id FROM guilds WHERE guild_id=%s FOR UPDATE", (guild_id,))
             found = rows(conn, "SELECT earning_policy FROM level_settings WHERE guild_id=%s FOR UPDATE", (guild_id,))
             policy = json.loads(found[0]["earning_policy"] or "{}") if found else {}
-            targets = policy.setdefault("reward_xp", {})
-            added = 0
+            targets = policy.get("reward_xp", {})
+            current = rows(conn, """SELECT role_id,threshold,role_name FROM level_role_thresholds
+                WHERE guild_id=%s FOR UPDATE""", (guild_id,))
+            for row in current:
+                row["xp"] = targets.get(f'{row["role_id"]}:{row["threshold"]}', reward_level_xp(row["threshold"]))
+            if sorted(current, key=lambda row: (row["xp"], row["role_id"])) != previous:
+                raise ValueError("Reward bindings changed. Preview the list again.")
+            rows(conn, "DELETE FROM level_role_thresholds WHERE guild_id=%s", (guild_id,))
+            targets = {}
             for role_id, name, xp in entries:
-                if not 1 <= xp < 2**31 or not 1 <= len(name) <= 100:
-                    raise ValueError("Reward XP or role name is invalid.")
                 level = calculate_level(xp)[0]
-                matches = rows(conn, """SELECT role_name FROM level_role_thresholds
-                    WHERE guild_id=%s AND role_id=%s AND threshold=%s FOR UPDATE""", (guild_id, role_id, level))
-                key = f"{role_id}:{level}"
-                if matches:
-                    if matches[0]["role_name"] == name and targets.get(key, reward_level_xp(level)) == xp:
-                        continue
-                    raise ValueError(f"{name} already has a binding in that level. Edit the current binding first.")
                 rows(conn, "INSERT INTO level_role_thresholds(guild_id,role_id,threshold,role_name) VALUES(%s,%s,%s,%s)",
-                     (guild_id, snowflake(role_id), level, name))
-                targets[key] = xp
-                added += 1
-            if rainbow is not None:
-                policy["reward_rainbow"] = rainbow
+                     (guild_id, role_id, level, name))
+                targets[f"{role_id}:{level}"] = xp
+            policy["reward_xp"] = targets
+            policy["reward_rainbow"] = rainbow
             if created_roles:
                 policy["created_reward_roles"] = sorted(set(policy.get("created_reward_roles", ())) | set(created_roles))
-            if added or rainbow is not None:
-                rows(conn, """INSERT INTO level_settings(guild_id,earning_policy) VALUES(%s,%s)
-                    ON DUPLICATE KEY UPDATE earning_policy=VALUES(earning_policy)""", (guild_id, json.dumps(policy)))
-                rows(conn, """INSERT INTO audit_events(guild_id,actor_id,category,action,target_key,current_value,occurred_at)
-                    VALUES(%s,%s,'levels','reward_bulk','reward_bindings',%s,UTC_TIMESTAMP(6))""",
-                    (guild_id, actor, json.dumps(entries)))
-            return added
+            rows(conn, """INSERT INTO level_settings(guild_id,earning_policy) VALUES(%s,%s)
+                ON DUPLICATE KEY UPDATE earning_policy=VALUES(earning_policy)""", (guild_id, json.dumps(policy)))
+            rows(conn, """INSERT INTO audit_events(guild_id,actor_id,category,action,target_key,previous_value,
+                current_value,occurred_at) VALUES(%s,%s,'levels','reward_bulk','reward_bindings',%s,%s,UTC_TIMESTAMP(6))""",
+                (guild_id, actor, json.dumps(previous), json.dumps(entries)))
+            return len(entries)
 
         return await self._database.transaction(operation)
 
@@ -212,6 +214,14 @@ class CoreLevels:
             UNION SELECT role_id FROM guild_routes WHERE guild_id=%s AND route='legacy_admin_review'""",
             (guild_id, guild_id))
         return {row["role_id"] for row in records if row["role_id"] is not None}
+
+    async def reward_deletion_conflicts(self, guild_id):
+        if guild_id not in BETA_TEST_CHANNELS:
+            return set()
+        records = await self._database.fetch("""SELECT role_id FROM guild_role_grants WHERE guild_id=%s
+            UNION SELECT role_id FROM guild_routes WHERE guild_id=%s AND role_id IS NOT NULL
+            UNION SELECT role_id FROM realm_listing_operators WHERE role_id IS NOT NULL""", (guild_id, guild_id))
+        return {row["role_id"] for row in records}
 
     async def record_reward(self, guild_id, member_id, role_id, evidence):
         if guild_id not in BETA_TEST_CHANNELS:

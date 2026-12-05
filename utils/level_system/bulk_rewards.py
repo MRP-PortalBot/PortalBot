@@ -95,14 +95,47 @@ async def reapply_reward_colors(interaction, repo):
     return f" Rainbow updated {changed} roles; {skipped} roles were unavailable or unapproved."
 
 
+def current_rewards_csv(guild, bindings):
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow(["role", "xp"])
+    seen = set()
+    for row in bindings:
+        if row["role_id"] in seen:
+            continue
+        seen.add(row["role_id"])
+        role = guild.get_role(row["role_id"])
+        writer.writerow([role.name if role else row["role_name"] or str(row["role_id"]), row["xp"]])
+    return output.getvalue()
+
+
+async def deletable_reward_roles(interaction, repo, unused, settings):
+    guild = interaction.guild
+    approved = approved_reward_roles(guild.id)
+    if creation_approved(guild.id):
+        approved.update(settings.get("created_reward_roles", ()))
+    conflicts = await repo.reward_deletion_conflicts(guild.id)
+    result = []
+    for role_id in unused:
+        role = guild.get_role(role_id)
+        if (role_id in approved and role_id not in conflicts and safe_reward_role(guild, role)
+                and (interaction.user.id == guild.owner_id or role < interaction.user.top_role)):
+            result.append(role)
+    return result
+
+
 class RewardImportPreview(ConfirmOperation):
-    def __init__(self, interaction, plan, apply, *, enabled):
+    def __init__(self, interaction, plan, apply, *, enabled, unused, deletable):
         super().__init__(interaction, self.apply)
         self.plan = gradient_plan(plan)
         self.colors = rainbow_colors(plan)
         self.save = apply
         self.use_rainbow = enabled
         self.hold = False
+        self.unused = unused
+        self.deletable = deletable
+        self.delete_unused = False
+        self.toggle_unused.disabled = not deletable
         self.rainbow.label = "Rainbow colors: On" if enabled else "Rainbow colors: Off"
 
     def embed(self):
@@ -117,6 +150,15 @@ class RewardImportPreview(ConfirmOperation):
         if count > len(shown):
             shown.append(f"Showing the first {len(shown)} of {count} roles. Download the full preview to review every row.")
         embed = discord.Embed(title="Review leveling rewards", description="\n".join(shown))
+        if self.unused:
+            display = ", ".join(discord.utils.escape_markdown(name) for _, name in self.unused)
+            embed.add_field(name=f"Removed from reward list · {len(self.unused)}", value=display[:1000], inline=False)
+            if self.delete_unused:
+                route = ", ".join(discord.utils.escape_markdown(role.name) for role in self.deletable)
+                embed.add_field(name=f"Delete from Discord · {len(self.deletable)}",
+                                value=(route[:900] + "\nDeletion also removes these roles from members."), inline=False)
+            else:
+                embed.add_field(name="Unused Discord roles", value=f"Keep all · {len(self.deletable)} eligible for deletion", inline=False)
         if self.hold:
             embed.set_footer(text="Role creation awaits Beta approval for this guild.")
         return embed
@@ -130,6 +172,10 @@ class RewardImportPreview(ConfirmOperation):
             color = self.colors[role if role is not None else name] if self.use_rainbow else ""
             safe_name = "'" + name if name.startswith(("=", "+", "-", "@")) else name
             writer.writerow([safe_name, xp, "Existing role" if role else "Create role", color])
+        deletion_ids = {role.id for role in self.deletable} if self.delete_unused else set()
+        for role_id, name in self.unused:
+            safe_name = "'" + name if name.startswith(("=", "+", "-", "@")) else name
+            writer.writerow([safe_name, "", "Delete Discord role" if role_id in deletion_ids else "Remove reward binding", ""])
         file = discord.File(io.BytesIO(output.getvalue().encode("utf-8")), "reward-import-preview.csv")
         try:
             await interaction.response.send_message(file=file, ephemeral=True)
@@ -137,7 +183,15 @@ class RewardImportPreview(ConfirmOperation):
             file.close()
 
     async def apply(self, interaction):
-        await self.save(interaction, self.use_rainbow, self.colors if self.use_rainbow else {})
+        await self.save(interaction, self.use_rainbow, self.colors if self.use_rainbow else {}, self.delete_unused)
+
+    @discord.ui.button(label="Unused Discord roles: Keep")
+    async def toggle_unused(self, interaction, button):
+        self.delete_unused = not self.delete_unused
+        button.label = "Unused Discord roles: Delete approved" if self.delete_unused else "Unused Discord roles: Keep"
+        button.style = discord.ButtonStyle.danger if self.delete_unused else discord.ButtonStyle.secondary
+        await interaction.response.edit_message(embed=self.embed(), view=self,
+                                                 allowed_mentions=discord.AllowedMentions.none())
 
     @discord.ui.button(label="Rainbow colors: Off")
     async def rainbow(self, interaction, button):
@@ -149,7 +203,7 @@ class RewardImportPreview(ConfirmOperation):
 
 class RewardBulkModal(discord.ui.Modal, title="Import leveling rewards"):
 
-    def __init__(self, parent, *, upload):
+    def __init__(self, parent, *, upload, current=None):
         super().__init__()
         self.parent = parent
         self.upload = upload
@@ -159,7 +213,7 @@ class RewardBulkModal(discord.ui.Modal, title="Import leveling rewards"):
                                            description=f"UTF-8 CSV with columns role,xp. Maximum {MAX_REWARDS} rewards."))
         else:
             self.source = discord.ui.TextInput(label="One role,xp pair per line", style=discord.TextStyle.paragraph,
-                                               placeholder="Scout,100\nBuilder,450", max_length=4000)
+                                               placeholder="Scout,100\nBuilder,450", max_length=4000, default=current)
             self.add_item(self.source)
 
     @staticmethod
@@ -212,9 +266,14 @@ class RewardBulkModal(discord.ui.Modal, title="Import leveling rewards"):
 
         current_policy = await repo.earning_options(interaction.guild_id)
         previous_rainbow = bool(current_policy.get("reward_rainbow"))
-        full_plan = plan + [(row["role_name"] or str(row["role_id"]), row["xp"], row["role_id"]) for row in baseline]
+        reused = {role for _, _, role in plan if role is not None}
+        old = {row["role_id"]: row for row in baseline}
+        unused = {role_id: (getattr(interaction.guild.get_role(role_id), "name", None)
+                            or row["role_name"] or str(role_id))
+                  for role_id, row in old.items() if role_id not in reused}
+        deletable = await deletable_reward_roles(interaction, repo, unused, current_policy)
 
-        async def apply(confirmed, rainbow, colors):
+        async def apply(confirmed, rainbow, colors, delete_unused):
             await confirmed.response.defer()
             guild_id = confirmed.guild_id
             async with reward_edit_locks.setdefault(guild_id, asyncio.Lock()):
@@ -225,6 +284,11 @@ class RewardBulkModal(discord.ui.Modal, title="Import leveling rewards"):
                 current = await repo.earning_options(guild_id)
                 if bool(current.get("reward_rainbow")) != previous_rainbow:
                     raise ValueError("Rainbow settings changed. Preview the list again.")
+                to_delete = []
+                if delete_unused:
+                    to_delete = await deletable_reward_roles(confirmed, repo, unused, current)
+                    if {role.id for role in to_delete} != {role.id for role in deletable}:
+                        raise ValueError("Role deletion eligibility changed. Preview the list again.")
                 resolved = []
                 created_roles = []
                 try:
@@ -234,21 +298,32 @@ class RewardBulkModal(discord.ui.Modal, title="Import leveling rewards"):
                                 color=colors.get(name, discord.Color.default()), reason=f"PortalBot approved leveling CSV by {confirmed.user.id}")
                             role = created.id
                             created_roles.append(role)
-                        resolved.append((role, name, xp))
+                        rank_name = old.get(role, {}).get("role_name") or name
+                        resolved.append((role, rank_name, xp))
                 except discord.HTTPException:
                     await confirmed.edit_original_response(
                         content="Discord stopped role creation. Review the server roles, then upload again to reuse any roles already created.",
                         view=None)
                     return
-                count = await repo.add_reward_batch(guild_id, confirmed.user.id, resolved,
-                                                    rainbow=rainbow, created_roles=created_roles)
+                count = await repo.replace_reward_list(guild_id, confirmed.user.id, resolved, previous=baseline,
+                                                       rainbow=rainbow, created_roles=created_roles)
+                deleted = failed = 0
+                for role in to_delete:
+                    try:
+                        await role.delete(reason=f"PortalBot confirmed unused leveling reward cleanup by {confirmed.user.id}")
+                    except discord.HTTPException:
+                        failed += 1
+                    else:
+                        deleted += 1
+                deletion = f" Deleted {deleted} Discord roles; {failed} could not be deleted." if delete_unused else ""
                 result = await reapply_reward_colors(confirmed, repo)
                 await confirmed.edit_original_response(
-                    content=f"Saved {count} reward bindings. Role assignment requires separate delivery approval.{result}",
+                    content=f"Saved {count} reward bindings and removed {len(unused)} unused roles from the list.{deletion}{result}",
                     embed=None, view=None)
 
         held = missing and not creation_approved(interaction.guild_id)
-        preview = RewardImportPreview(interaction, full_plan, apply, enabled=previous_rainbow)
+        preview = RewardImportPreview(interaction, plan, apply, enabled=previous_rainbow,
+                                     unused=list(unused.items()), deletable=deletable)
         embed = preview.embed()
         if held:
             preview.confirm.disabled = True
