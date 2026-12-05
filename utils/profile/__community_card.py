@@ -154,6 +154,8 @@ def image_asset(data, size):
 
 
 def community_rows(member, profile, fields, role_ids, *, core_score=None, core_rewards=(), use_core=False):
+    if use_core:
+        fields = [key for key in fields if key != "roles"]
     guild = member.guild
     if str(guild.id) != profile.guild_id or str(member.id) != profile.player.DiscordLongID:
         raise ValueError("Community card identity must belong to this member and server.")
@@ -178,17 +180,6 @@ def community_rows(member, profile, fields, role_ids, *, core_score=None, core_r
                           progress=[(XPProgress(xp, target, fraction), None)])
             rewards = [(row, role) for row in core_rewards
                        if (role := guild.get_role(row["role_id"])) is not None and safe_role(guild, role)]
-            if "roles" in fields:
-                owned = {role.id for role in member.roles}
-                displayed = set(role_ids)
-                for _, role in rewards:
-                    if role.id in owned and str(role.id) not in displayed:
-                        values["roles"].append((role.name, role.color.to_rgb() if role.color.value else None))
-                        displayed.add(str(role.id))
-                earned = next(((row, role) for row, role in reversed(rewards) if row["xp"] <= xp), None)
-                if earned and earned[1].id not in owned:
-                    row, role = earned
-                    values["roles"].append((f'Earned: {row["role_name"] or role.name}', None))
             if "progress" in fields:
                 upcoming = next(((row, role) for row, role in rewards if row["xp"] > xp), None)
                 if upcoming:
