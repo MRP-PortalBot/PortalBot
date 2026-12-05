@@ -353,12 +353,16 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
             if show_players and xuids:
                 linked = await repo.player_names(xuids)
                 cached = await repo.cached_player_names(selected["id"])
+                estimates = await repo.current_online_estimates(selected["id"], snapshot)
                 names = []
                 for xuid in xuids:
                     row = linked.get(xuid, {})
                     member = interaction.guild.get_member(row.get("discord_id"))
                     name = member.display_name if member else row.get("gamertag") or cached.get(xuid) or fallback(xuid)
-                    names.append(discord.utils.escape_markdown(name))
+                    name = discord.utils.escape_markdown(name)
+                    if xuid in estimates:
+                        name += f" · observed online for {duration(estimates[xuid])}"
+                    names.append(name)
                 embed.add_field(name="Observed players", value="\n".join(sorted(names, key=str.casefold))[:1024], inline=False)
         if snapshot and snapshot.get("outcome") not in (None, "success"):
             embed.add_field(name="Latest observation", value=snapshot["outcome"].replace("_", " ").title())

@@ -155,11 +155,16 @@ class MinecraftPublications:
                             xuids = json.loads(snapshot["online_xuids"])
                             linked = await repo.player_names(xuids)
                             cached = await repo.cached_player_names(identifier)
+                            estimates = await repo.current_online_estimates(identifier, snapshot)
                             names = []
                             for xuid in map(str, xuids):
                                 player = linked.get(xuid, {})
                                 member = channel.guild.get_member(player.get("discord_id"))
-                                names.append(discord.utils.escape_markdown(member.display_name if member else player.get("gamertag") or cached.get(xuid) or fallback(xuid)))
+                                name = member.display_name if member else player.get("gamertag") or cached.get(xuid) or fallback(xuid)
+                                name = discord.utils.escape_markdown(name)
+                                if xuid in estimates:
+                                    name += f" · observed online for {duration(estimates[xuid])}"
+                                names.append(name)
                             roster = "\n".join(names)[:3000]
                             description = f"Last observed {discord.utils.format_dt(when, 'R')} · {len(xuids)} online"
                             if roster:

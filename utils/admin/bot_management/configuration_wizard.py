@@ -6,7 +6,7 @@ import discord
 from discord import app_commands
 
 from utils.database.configuration_progress import ConfigurationProgress
-from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
+from utils.database.core_configuration import BETA_GUILD, BETA_TEST_CHANNELS, CoreConfiguration
 from .__bm_views import CoreGuildConfigPanel, PanelButton, PanelSelect
 
 
@@ -324,7 +324,7 @@ async def open_module(interaction, module, *, step=None, guard=None):
     await interaction.edit_original_response(embed=panel.embed(), view=panel)
 
 
-def configuration_group():
+def configuration_group(guild_id):
     root = app_commands.Group(name="configure", description="PortalBot configuration", guild_only=True)
     root.command(name="setup", description="Review modules and continue setup")(show_dashboard)
 
@@ -339,5 +339,6 @@ def configuration_group():
             await open_module(interaction, module)
 
     for module, (label, _, _) in MODULES.items():
-        add_group(module, label)
+        if module != "mrp" or guild_id == BETA_GUILD:
+            add_group(module, label)
     return root

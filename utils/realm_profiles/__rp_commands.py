@@ -228,6 +228,51 @@ class RealmProfileCommands(app_commands.Group, name="directory", description="Re
         panel = CheckinManagement(interaction, self)
         await self.checkin_status(interaction, panel=panel)
 
+    @app_commands.command(name="owner-checkin", description="Privately record a monthly check-in for a Realm you own.")
+    async def owner_checkin(self, interaction: discord.Interaction):
+        from utils.minecraft.admin import ConfirmOperation, PagedSelection
+
+        core = getattr(self.bot, "core_database", None)
+        if not core or not await self.bot.core_module_enabled(interaction.guild_id, "realm_profiles"):
+            await deny(interaction)
+            return
+        repo = CoreMRP(core)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        listings = await repo.owned_checkin_listings(interaction.guild_id, interaction.user.id)
+        if not listings:
+            await interaction.edit_original_response(content="No active Realm listings belong to your Discord account.")
+            return
+
+        class OwnerConfirm(ConfirmOperation):
+            async def interaction_check(self, clicked):
+                if (clicked.guild_id, clicked.user.id) == (self.guild_id, self.actor):
+                    if await clicked.client.core_module_enabled(clicked.guild_id, "realm_profiles"):
+                        return True
+                await clicked.response.send_message("This check-in is unavailable.", ephemeral=True)
+                return False
+
+        class OwnerSelector(PagedSelection):
+            interaction_check = OwnerConfirm.interaction_check
+
+        async def choose(selected, listing):
+            async def confirm(confirmed):
+                await confirmed.response.defer()
+                config = await CoreConfiguration(core).guild(confirmed.guild_id)
+                month = datetime.now(ZoneInfo(config.timezone)).date().replace(day=1)
+                try:
+                    recorded = await repo.owner_checkin(confirmed.guild_id, confirmed.user.id,
+                                                        confirmed.user.display_name, listing["id"], month)
+                except PermissionError as error:
+                    await confirmed.edit_original_response(content=str(error), view=None)
+                    return
+                status = "Check-in recorded." if recorded else "This Realm is already checked in for the month."
+                await confirmed.edit_original_response(content=status, view=None)
+            await selected.response.edit_message(content="Record this Realm's monthly check-in?",
+                                                 view=OwnerConfirm(selected, confirm))
+
+        await interaction.edit_original_response(content="Choose an active Realm listing you own.",
+                                                 view=OwnerSelector(interaction, [(row["name"], row) for row in listings], choose))
+
     async def open_realm_panel(self, interaction: discord.Interaction, realm_name: str):
         realm_profile = guild_realm_profile(interaction.guild, realm_name)
         if not realm_profile:

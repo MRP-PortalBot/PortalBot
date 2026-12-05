@@ -382,10 +382,21 @@ class CoreGuildConfigPanel(discord.ui.View):
         )
 
     async def assign(self, interaction):
+        from utils.minecraft.admin import ConfirmOperation
+
         if not valid_channel(interaction.guild, self.field, self.channel):
             await interaction.response.send_message("The bot lacks access to the approved channel.", ephemeral=True)
             return
-        await self.save(interaction, self.channel)
+
+        async def apply(confirmed):
+            if not valid_channel(confirmed.guild, self.field, self.channel):
+                raise ValueError("The bot no longer has access to the approved channel.")
+            await self.save(confirmed, self.channel)
+
+        await interaction.response.send_message(
+            f"Activate the {CHANNELS[self.field].lower()} destination in <#{self.channel}>? Any enabled job may use it.",
+            view=ConfirmOperation(interaction, apply), ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     async def clear(self, interaction):
         await self.save(interaction, None)

@@ -299,7 +299,7 @@ async def setup(bot: discord.Client):
 
         for guild_id in BETA_TEST_CHANNELS:
             guild = discord.Object(id=guild_id)
-            bot.tree.add_command(configuration_group(), guild=guild)
+            bot.tree.add_command(configuration_group(guild_id), guild=guild)
             bot.tree.add_command(MinecraftCommands(), guild=guild)
     else:
         bot.tree.add_command(ConfigCommands())

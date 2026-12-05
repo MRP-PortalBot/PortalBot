@@ -42,6 +42,7 @@ class MinecraftRuntime:
         self.failures = {}
         self.sampling_services = {}
         self.collector = None
+        self.sample_tasks = {}
         from .publications import MinecraftPublications
 
         self.publications = MinecraftPublications(self)
@@ -59,6 +60,9 @@ class MinecraftRuntime:
         tasks = [task for task in (self.task, self.collector) if task]
         for task in tasks:
             task.cancel()
+        for task in self.sample_tasks.values():
+            task.cancel()
+            tasks.append(task)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         for key in tuple(self.sampling_services):
@@ -162,16 +166,33 @@ class MinecraftRuntime:
         while not self.bot.is_closed():
             began = monotonic()
             if self.enabled:
-                results = await asyncio.gather(
-                    *(self.collect(guild_id) for guild_id in BETA_MINECRAFT_CHANNELS),
-                    return_exceptions=True,
-                )
-                for result in results:
-                    if isinstance(result, Exception) and not isinstance(result, Disabled):
-                        log.warning("Minecraft sampling failed (%s)", type(result).__name__)
+                for guild_id in BETA_MINECRAFT_CHANNELS:
+                    try:
+                        repo, batches = await self.collection_targets(guild_id)
+                    except Disabled:
+                        continue
+                    except Exception as error:
+                        log.warning("Unable to read Minecraft sampling targets (%s)", type(error).__name__)
+                        continue
+                    for ref, connections in batches.items():
+                        key = (guild_id, ref)
+                        task = self.sample_tasks.get(key)
+                        if task and not task.done():
+                            continue
+                        if monotonic() < self.next_poll.get(key, 0):
+                            continue
+                        task = asyncio.create_task(self.collect_account(repo, ref, connections))
+                        self.sample_tasks[key] = task
+                        task.add_done_callback(lambda done, index=key: self.sample_finished(index, done))
             await asyncio.sleep(max(1, 15 - (monotonic() - began)))
 
-    async def collect(self, guild_id, connection_id=None):
+    def sample_finished(self, key, task):
+        if self.sample_tasks.get(key) is task:
+            self.sample_tasks.pop(key)
+        if not task.cancelled() and (error := task.exception()):
+            log.warning("Minecraft account sampling failed (%s)", type(error).__name__)
+
+    async def collection_targets(self, guild_id, connection_id=None):
         if not self.enabled:
             raise Disabled()
         repo = CoreMinecraft(self.bot.core_database, guild_id)
@@ -184,6 +205,10 @@ class MinecraftRuntime:
         for row in rows:
             if row["account_ref"] in refs:
                 batches[row["account_ref"]].append(row)
+        return repo, batches
+
+    async def collect(self, guild_id, connection_id=None):
+        repo, batches = await self.collection_targets(guild_id, connection_id)
         results = await asyncio.gather(
             *(self.collect_account(repo, ref, connections) for ref, connections in batches.items()),
             return_exceptions=True,

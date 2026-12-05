@@ -2,6 +2,7 @@
 
 import json
 
+from .core_beta import rows
 from .core_configuration import BETA_GUILD, MRP_OWNER_FILTER, MRP_OWNER_PARAMS, SYNTHETIC_ID_START, snowflake
 
 
@@ -86,6 +87,45 @@ class CoreMRP:
             LEFT JOIN realm_owner_checkins c ON c.guild_id=l.guild_id AND c.listing_id=l.id AND c.month_start=%s
             WHERE {MRP_OWNER_FILTER} AND l.archived=0 ORDER BY l.name,l.id
             """, (month_start, *MRP_OWNER_PARAMS))
+
+    async def owned_checkin_listings(self, discord_guild_id, actor):
+        if discord_guild_id != BETA_GUILD or snowflake(actor) >= SYNTHETIC_ID_START:
+            return ()
+        return await self._database.fetch(f"""
+            SELECT l.id,l.name FROM realm_listings l
+            JOIN mrp_guild mg ON mg.guild_id=l.guild_id AND mg.singleton=1
+            WHERE {MRP_OWNER_FILTER} AND l.archived=0 AND l.owner_discord_id=%s
+            ORDER BY l.name,l.id
+        """, (*MRP_OWNER_PARAMS, actor))
+
+    async def owner_checkin(self, discord_guild_id, actor, display_name, listing_id, month_start):
+        if discord_guild_id != BETA_GUILD or snowflake(actor) >= SYNTHETIC_ID_START or month_start.day != 1:
+            raise PermissionError("Realm owner check-in is outside the approved MRP scope.")
+
+        def operation(conn):
+            found = rows(conn, f"""
+                SELECT l.guild_id FROM realm_listings l
+                JOIN mrp_guild mg ON mg.guild_id=l.guild_id AND mg.singleton=1
+                WHERE {MRP_OWNER_FILTER} AND l.archived=0 AND l.owner_discord_id=%s AND l.id=%s FOR UPDATE
+            """, (*MRP_OWNER_PARAMS, actor, snowflake(listing_id)))
+            if len(found) != 1:
+                raise PermissionError("Only the current Realm owner can record this check-in.")
+            identity = (found[0]["guild_id"], listing_id)
+            with conn.cursor() as cursor:
+                cursor.execute("""INSERT IGNORE INTO realm_owner_checkins
+                    (guild_id,listing_id,month_start,actor_id,actor_name,method,checked_in_at)
+                    VALUES(%s,%s,%s,%s,%s,'beta_manual',UTC_TIMESTAMP(6))""",
+                    (*identity, month_start, actor, display_name[:255]))
+                if cursor.rowcount != 1:
+                    return False
+                cursor.execute("""UPDATE realm_listings SET last_checkin_at=UTC_TIMESTAMP(6)
+                    WHERE guild_id=%s AND id=%s""", identity)
+                cursor.execute("""INSERT INTO audit_events(guild_id,actor_id,category,action,target_key,occurred_at)
+                    VALUES(%s,%s,'mrp','owner_checkin',%s,UTC_TIMESTAMP(6))""",
+                    (found[0]["guild_id"], actor, str(listing_id)))
+            return True
+
+        return await self._database.transaction(operation)
 
     async def moderation_search(self, discord_guild_id, term):
         if snowflake(discord_guild_id) != BETA_GUILD or not 2 <= len(term.strip()) <= 255:

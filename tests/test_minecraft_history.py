@@ -29,7 +29,7 @@ class MinecraftTests(unittest.IsolatedAsyncioTestCase):
         minecraft = tree.get_command("minecraft", guild=guild)
         self.assertEqual({command.name for command in minecraft.commands}, {"status", "players", "timeline", "leaderboard", "panel", "refresh"})
         coastal = discord.Object(id=COASTAL_BETA_GUILD)
-        self.assertEqual({c.name for c in tree.get_command("configure", guild=coastal).commands}, set(MODULES) | {"setup"})
+        self.assertEqual({c.name for c in tree.get_command("configure", guild=coastal).commands}, (set(MODULES) - {"mrp"}) | {"setup"})
         self.assertIsNone(tree.get_command("mrp", guild=coastal))
         self.assertEqual(BETA_MINECRAFT_CHANNELS[COASTAL_BETA_GUILD], 1578497285409480907)
         for registered in (minecraft, tree.get_command("configure", guild=coastal)):
@@ -97,7 +97,7 @@ class MinecraftTests(unittest.IsolatedAsyncioTestCase):
         inputs = [(True, False), (True, None)]
         for flags in inputs:
             with patch("utils.database.core_minecraft.rows", side_effect=[
-                    [{"id": 1}], [], [], [], [],
+                    [{"id": 1}], [], [], [], [], [],
             ]) as execute:
                 players = [SimpleNamespace(xuid=str(index), online=online, name=None)
                            for index, online in enumerate(flags, 100)]

@@ -1,50 +1,34 @@
-# Phase 5 — Minecraft integration
+# Phase 5 Minecraft integration and configuration
 
-Both the PortalBot Beta test guild and Coastal Craft use the normal Beta command tree and guild module settings. Each guild uses its own connections, accounts, seasons, data and testing destination. Coastal Craft publications are restricted to #portalbot-beta-testing (1578497285409480907). The original Beta routes are retained. /mrp remains in its existing guild.
+## Configuration commands
 
-## Owner testing
+Open /configure setup for module status and access to Setup / Resume and View. Each of guild, minecraft, leveling, build, profiles, questions, rules, welcome and mrp has a setup and view leaf. MRP setup and view are registered only in the approved MRP Beta guild and also require its bound ownership. The earlier direct /configure guild and /configure minecraft forms are replaced by their view leaves.
 
-1. In Coastal Craft, open /configure setup to finish the standard setup and /configure guild → Modules to enable Community Profiles if desired. The existing Minecraft setting is preserved. /configure minecraft shows Season 10 and both migrated Realm connections. The current-season leaderboard reads the combined history. Choose one Realm in the connection field to inspect it separately.
-2. Open /configure minecraft → Authorize account. Enter the expected Xbox gamertag for a Beta test account with access to the intended Realm. Complete the Microsoft device-code login from the private Discord response. Enter an existing account reference in the form when reauthorizing. Keep the device code private.
-3. Open Accounts for the account reference, then use Discover Realms and select a Realm. A Realm listed in the original history reuses the same connection ID and season links. Set the default connection if there are several. Disconnect and revoke stop collection while preserving history.
-4. Use /minecraft refresh and inspect status and players. Grant staff access only to appropriate members. Verify the module and permission checks with a regular member.
-5. Use /minecraft panel to enable persistent status, or Publications for Stories, timeline and leaderboard scheduling. The destination is fixed by the Beta allowlist. Stories start from first configuration. Use Import Story history to archive a date range, or use ALL to archive the available pages. The import does not publish old Stories to Discord.
-6. Verify that panel and leaderboard messages update in place. Test My statistics and Change scope. Confirm timeline daily scheduling against the configured guild timezone and spot-check Season 10 totals.
+Use /configure guild view → General to change the prefix, server bot nickname or avatar. The default prefix is `>` and the bot mention remains available. Existing P3+ sync modes and confirmations apply in the approved Beta testing channels.
 
-## Configuration and safeguards
+Setup progress survives restart. A draft publication preserves the existing operational configuration until explicitly confirmed. Guild setup completion and module availability changes have separate confirmations. Publication drafts retain active settings until confirmed and can be reopened.
 
-- Collection runs every five minutes. Each authorized account makes one shared live-presence request per pass. Credit requires consecutive successful observations and is not extended across an outage. Existing intervals are combined per XUID with the Captain credit rules for historical Stories and presence.
-- The publication form accepts optional JSON such as {"time":"00:05","scope":"current","minimum":15,"season_name":true,"summary":true,"accent":"#f6b46d","background":"#101a25"}. Scope supports current, lifetime, weekly and monthly. Stories options include categories, screenshots, gallery and mentions. Gallery queues archive records for Phase 6. Production website publication is unavailable.
-- Set profile to true in a leaderboard publication configuration to enable the existing Core community card integration where profile commands are available.
-- Season creation and editing use the community season tables. Activation requires ACTIVATE and retains the prior season and connection links. The optional logo goes in feature branding. Build competition seasons are separate.
-- Beta uses its own Microsoft client and encrypted guild-specific token files. The key stays in the Beta host environment. Device authorization and initial upstream feature checks require owner interaction.
-- Persistent delivery reserves a key before sending. A message with an uncertain send outcome is left for operator reconciliation to avoid duplicate delivery. Deleted messages do not get recreated automatically.
-- Existing tables supply all state. Phase 5 uses no schema migration and does not rerun the Phase 4 migration.
+## Minecraft and leveling
 
-## Verification boundaries
+- Use /configure minecraft view to add or reauthorize a Beta Microsoft account, select it by gamertag, discover accessible Realms, reconnect existing Realm IDs and review new or same-name different-ID connections. Unavailable historical Realms remain stored. Revocation and disconnect preserve history.
+- Select the default Realm and season associations through paged selectors. Season activation and archive require confirmation. The `Preview activity import` operation reads provider timeline evidence and requires approval before adding valid intervals. Historical Story import archives feed evidence without publishing it.
+- The 15-second collector batches by account and reuses service sessions. Only explicitly online players are stored as online. Incomplete and failed observations break trusted coverage. Current rosters show first-observed durations only while the latest complete observation is fresh. Live coverage earns full credit and timeline-only coverage half. Leaderboards let members browse graphical pages and access their own statistics. Scheduled panel/leaderboard updates stay on the five-minute cycle; timeline publication refresh is hourly.
+- Publications use signatures to avoid repeating identical updates. `Repair a publication` verifies that Discord reports a previously confirmed message missing before permitting its replacement. Ambiguous initial sends stay reserved. Realm diagnostics are private, with Pro metrics shown only where the account and Realm support them.
+- /configure leveling setup and view expose prospective min/max XP, cooldown, role exclusions, announcement controls and stored reward definitions. Guild channel exclusions and weekly audit settings are kept. Changes apply to future earning; no historic XP updates or Discord role assignments happen through the reward editor.
+- Core Questions supports saved suggestions, shared-bank edits under the existing platform permit and an explicitly confirmed manual post to the approved channel.
 
-Live Microsoft/Xbox authorization, upstream Stories capabilities, Discord permissions and interactive testing are owner-led. Coastal Craft profile access follows the guild's setup and Profiles module setting. Gamertag resolution for old unlinked historical entries is limited by the migrated source data. See the deployment run and Apollo startup status in the closeout report.
+## Database and operational boundaries
 
-## Server bot profile
+Schema version 2 adds `configuration_progress` and nullable `level_settings.earning_policy`. Progress holds wizard version, step, completed/skipped markers, actor and revision, without credential values. Existing earning settings keep their base-to-three-times-base behavior until changed. The version 1 ledger, historical records and behavior of existing guilds are preserved.
 
-Discord administrators can edit **Bot nickname in this server** and **Bot avatar in this server** in `/configure guild → General`. The nickname uses Discord's Change Nickname permission. Upload or reset the avatar from the avatar setting. Both controls apply to the bot member in the selected guild.
+The read-only prior-collector assessment returned zero `live_presence` sessions, two `unobserved` Coastal Craft collection states and two Realm associations for Coastal Season 10. It did not rewrite history.
 
-## Beta command synchronization
+Coastal Craft output is pinned to #portalbot-beta-testing (1578497285409480907). Existing eligible output in the original Beta guild remains subject to its allowlist. MRP owners can record a private monthly check-in. Automated MRP check-in posts and Realm provisioning, Build submission/announcement/voting, Tatsu import, Discord reward assignment and Daily Questions repost remain held or incomplete. No production website or gallery is published. Remaining parity and wizard setup coverage must be reviewed with the owner.
 
-Discord administrators can edit the guild's prefix in `/configure guild → General → Prefix`. The default is `>`. Changes apply immediately to `sync` in the approved testing channel. The bot mention remains available as a prefix.
+## Owner retest
 
-The Beta startup sync registers the current application commands in both approved guilds and removes the retired global /configure registration if it still includes server. If a client caches old commands, reload Discord. In either approved Beta testing channel, a P3+ operator can run `>sync <guild ID>`, `>sync all` for both approved Beta guilds, or `>sync global` for Beta's global command scope. The last two require confirmation. Guild sync preserves guild-specific commands as well as shared commands. The global sync only replaces the Beta application's global registration.
-
-## Approved implementation follow-up
-
-The Beta configuration root is now a module dashboard. Use /configure guild setup or view, and substitute minecraft, leveling, build, profiles, questions, rules, welcome or mrp for the other groups. The shared setup view supports Back, Next, Skip, review, direct steps, durable resume and navigation revisions. The module editor keeps canonical settings in their existing tables. Guild setup and changes to module availability require confirmation. Publication drafts retain the current active policy until confirmed. Both original guild allowlists and the MRP ownership boundary apply.
-
-Schema version 2 is additive. It creates configuration_progress and adds nullable level_settings.earning_policy for prospective XP and announcement settings. Existing XP base values continue to mean base through three times base until a policy is applied. The version 1 ledger and migrated rows remain.
-
-Minecraft now samples on a 15-second collector cadence with account-level batching, reused service sessions and backoff. Complete rosters contain only explicitly online players. Partial and failed observations break live credit, and selected Realm history can be previewed before adding valid provider intervals. Both Season 10 links were present before rollout. The read-only prior-collector assessment found zero live_presence sessions and two Coastal collection outcomes of unobserved. It did not change or reclassify historical data.
-
-Account and default Realm selection use paged controls. Authorization discovers accessible Realms, distinguishes existing IDs and matching names, and requires confirmation to link. Seasons have paged association and archive operations. Leaderboards use the Captain image renderer and a persistent Browse control. Publication signatures prevent identical edits, and repair requires Discord to confirm a previously published message is missing. The optional private diagnostics can report Realm state and eligible Realms Pro values.
-
-Leveling adds prospective min/max XP, cooldown, role exclusions, announcement controls and stored reward definitions. Discord role assignment and reconciliation still require approved reward roles and a compatible operational path. Daily Questions adds Core suggestion submission, shared bank edits under the existing permit gate, and a preview/confirmation for an approved manual post. Existing Core MRP provisioning/check-ins, Build submission/announcement/voting, Tatsu import and Daily Questions repost holds remain. The setup UI retains some module-specific editors and does not yet replace every typed publication or staff field.
-
-Owner retest begins with /configure setup, then the chosen module setup/view. Check Skip, Exit and Resume, open a second setup session to exercise stale-state handling, and verify an unconfirmed draft does not change a running publication. In Minecraft, authorize or reauthorize an appropriate Beta-only account, review existing Season 10 IDs, inspect roster freshness, and use a private preview before enabling publications. Use only the approved test channels for live checks. Production website and Gallery publishing remain outside this change.
+1. Open /configure setup. Enter a module wizard, make an optional selection, leave, and reopen Setup to check resume. Try an already-open stale step after another session advances.
+2. In /configure minecraft view, authorize or reauthorize the intended Beta-only service account and complete the private device flow. Verify the exact-ID Realm suggested for reconnection and both Season 10 associations. Confirm a same-name replacement stays separate.
+3. Check online/offline and stale display with known players. Preview historical activity without confirming, and compare daily timelines and graphical leaderboard Browse.
+4. Save a publication draft, verify the active publication is unchanged, then review and confirm the draft in the authorized testing channel. Exercise restart recovery only on designated Beta messages.
+5. Verify /profile view follows module availability and confirm that P3+ sync still supports global, all approved guilds and individual guilds.

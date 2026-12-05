@@ -137,6 +137,21 @@ class CoreMinecraft:
         """, (self.guild_id, *xuids))
         return {str(record["xuid"]): record for record in records}
 
+    async def current_online_estimates(self, connection_id, snapshot):
+        if not snapshot or snapshot["outcome"] != "success" or not snapshot["observed_at"]:
+            return {}
+        stamp = snapshot["observed_at"].replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        if not timedelta(0) <= now - stamp <= timedelta(seconds=45):
+            return {}
+        found = await self.database.fetch("""SELECT state FROM realm_panel_sessions
+            WHERE guild_id=%s AND connection_id=%s AND session_key='live_online_since' AND updated_at=%s""",
+            (self.guild_id, snowflake(connection_id), snapshot["observed_at"]))
+        if not found:
+            return {}
+        return {xuid: max(0, (now - datetime.fromisoformat(instant)).total_seconds())
+                for xuid, instant in json.loads(found[0]["state"]).items()}
+
     async def cached_player_names(self, connection_id=None):
         clause = "" if connection_id is None else " AND connection_id=%s"
         args = (self.guild_id,) if connection_id is None else (self.guild_id, snowflake(connection_id))
@@ -270,6 +285,18 @@ class CoreMinecraft:
                                       (guild_id,connection_id,xuid,session_key,started_at,ended_at,method)
                                     VALUES (%s,%s,%s,%s,%s,%s,'live_presence')
                                 """, sessions)
+                if complete:
+                    saved = rows(conn, """SELECT state,updated_at FROM realm_panel_sessions
+                        WHERE guild_id=%s AND connection_id=%s AND session_key='live_online_since'""", identity)
+                    continuous = (previous and saved and saved[0]["updated_at"] == previous[0]["last_success_at"]
+                                  and timedelta(0) < stamp - saved[0]["updated_at"] <= timedelta(seconds=45))
+                    continuity = json.loads(saved[0]["state"]) if continuous else {}
+                    sample = observed_at.astimezone(timezone.utc).isoformat()
+                    starts = {xuid: continuity.get(xuid, sample) for xuid in xuids}
+                    rows(conn, """INSERT INTO realm_panel_sessions(guild_id,connection_id,session_key,state,updated_at)
+                        VALUES(%s,%s,'live_online_since',%s,%s)
+                        ON DUPLICATE KEY UPDATE state=VALUES(state),updated_at=VALUES(updated_at)""",
+                        (*identity, json.dumps(starts), stamp))
                 names = {str(snowflake(player.xuid)): player.name[:64] for player in online if player.name}
                 if names:
                     rows(conn, """
