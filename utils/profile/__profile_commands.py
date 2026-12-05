@@ -58,7 +58,11 @@ async def profile_data(interaction, member, *, community=True):
     row = await repository.global_profile(member.id, viewer_id=interaction.user.id)
     joined, managed = None, None
     if member.id == interaction.user.id:
-        joined, managed = await CoreMRP(interaction.client.core_database).affiliations(interaction.guild_id, member.id)
+        mrp = CoreMRP(interaction.client.core_database)
+        if community:
+            joined, managed = await mrp.affiliations(interaction.guild_id, member.id)
+        else:
+            joined, managed = await mrp.own_global_affiliations(interaction.guild_id, member.id, interaction.user.id)
     player = SimpleNamespace(
         DiscordLongID=str(member.id), DiscordName=row["display_name"], Playstation=row.get("playstation"),
         Switch=row.get("switch_name"), SwitchNNID=row.get("switch_nnid"), Timezone=row.get("timezone"),
@@ -550,6 +554,8 @@ async def show_display_card(interaction, member, card, *, new_message=False):
                 await interaction.edit_original_response(content="The profile is unavailable here.", attachments=[], view=None)
                 return
             card = "Global"
+            if repository:
+                player, _ = await profile_data(interaction, member, community=False)
             file = await generate_profile_card(member, player, own=own, minecraft=getattr(player, "minecraft", None))
     await interaction.edit_original_response(
         attachments=[file], view=ProfileCardSwitch(interaction, member.id, card),

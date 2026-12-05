@@ -3,7 +3,7 @@
 import json
 
 from .core_beta import rows
-from .core_configuration import BETA_GUILD, MRP_OWNER_FILTER, MRP_OWNER_PARAMS, SYNTHETIC_ID_START, snowflake
+from .core_configuration import BETA_GUILD, BETA_TEST_CHANNELS, MRP_OWNER_FILTER, MRP_OWNER_PARAMS, SYNTHETIC_ID_START, snowflake
 
 
 class CoreMRP:
@@ -33,6 +33,15 @@ class CoreMRP:
         discord_guild_id, actor_id = snowflake(discord_guild_id), snowflake(actor_id)
         if discord_guild_id != BETA_GUILD or actor_id >= SYNTHETIC_ID_START:
             return None, None
+        return await self._profile_affiliations(actor_id)
+
+    async def own_global_affiliations(self, discord_guild_id, member_id, viewer_id):
+        guild, member, viewer = map(snowflake, (discord_guild_id, member_id, viewer_id))
+        if guild not in BETA_TEST_CHANNELS or member != viewer or member >= SYNTHETIC_ID_START:
+            return None, None
+        return await self._profile_affiliations(member)
+
+    async def _profile_affiliations(self, actor_id):
         result = await self._database.fetch(f"""
             SELECT a.joined_realms,a.admin_realms FROM mrp_profile_affiliations a
             JOIN mrp_guild mg ON mg.guild_id=a.guild_id AND mg.singleton=1
