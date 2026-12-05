@@ -8,7 +8,7 @@ from utils.helpers.__logging_module import get_log
 from utils.core_features.__constants import ConsoleColors
 from utils.admin.bot_management.__bm_logic import initialize_db
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
-from utils.database.core_configuration import BETA_GUILD, BETA_TEST_CHANNELS
+from utils.database.core_configuration import BETA_GUILD
 
 _log = get_log(__name__)
 BETA_GITHUB_LOG_CHANNEL = 791795341153927181
@@ -50,29 +50,13 @@ class BotManagementBootstrap(commands.Cog):
         _log.info("Bootstrap complete.")
 
     async def _sync_beta_commands(self):
-        synced = set()
-        for guild_id in BETA_TEST_CHANNELS:
-            guild = discord.Object(id=guild_id)
-            if self.bot.get_guild(guild_id) is None:
-                continue
-            try:
-                self.bot.tree.copy_global_to(guild=guild)
-                await self.bot.tree.sync(guild=guild)
-                synced.add(guild_id)
-            except (discord.HTTPException, discord.app_commands.AppCommandError) as error:
-                _log.warning("Beta command sync failed for guild %s (%s)", guild_id, type(error).__name__)
-        if synced != BETA_TEST_CHANNELS.keys():
-            return
+        from utils.admin.admin_core.beta_sync import sync_beta_commands
+
         try:
-            for command in await self.bot.tree.fetch_commands():
-                if command.name == "View Player Profile" and command.type == discord.AppCommandType.user:
-                    await command.delete()
-                    _log.info("Retired duplicate global View Player Profile registration removed from Beta.")
-                elif command.name == "configure" and any(option.name in {"server", "guild", "minecraft"} and not option.options for option in command.options):
-                    await command.delete()
-                    _log.info("Retired global /configure server registration removed from Beta.")
-        except discord.HTTPException as error:
-            _log.warning("Retired global Beta command cleanup failed (HTTP %s)", error.status)
+            removed = await sync_beta_commands(self.bot)
+            _log.info("Beta command sync removed %s duplicate global registrations.", removed)
+        except (ValueError, discord.HTTPException, discord.app_commands.AppCommandError) as error:
+            _log.warning("Beta command sync failed (%s)", type(error).__name__)
 
     async def _git_version(self) -> str:
         try:

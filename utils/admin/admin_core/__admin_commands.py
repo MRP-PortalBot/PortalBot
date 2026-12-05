@@ -52,7 +52,7 @@ class AdminCommands(commands.Cog):
 
             elif action in ["global", "all"]:
                 view = ui.View(timeout=30)
-                scope = "global" if action == "global" else "all approved Beta guild" if core else "all guild"
+                scope = "approved Beta guild" if core else "global" if action == "global" else "all guild"
 
                 async def confirm(interaction: discord.Interaction):
                     if interaction.user.id != ctx.author.id or interaction.guild_id != getattr(ctx.guild, 'id', None) or interaction.channel_id != ctx.channel.id:
@@ -77,16 +77,17 @@ class AdminCommands(commands.Cog):
                         view=None,
                     )
                     try:
-                        if action == "global":
+                        if core:
+                            from .beta_sync import sync_beta_commands
+
+                            removed = await sync_beta_commands(self.bot)
+                            _log.info("Beta command sync removed %s duplicate global registrations.", removed)
+                        elif action == "global":
                             await self.bot.tree.sync()
                         else:
                             for guild in self.bot.guilds:
-                                if core:
-                                    if guild.id not in BETA_TEST_CHANNELS:
-                                        continue
-                                    self.bot.tree.copy_global_to(guild=guild)
                                 await self.bot.tree.sync(guild=guild)
-                                _log.info("Synced commands for guild %s", guild.id)
+                                _log.info(f"Synced commands for guild {guild.id}")
 
                         _log.info("Completed %s sync requested by user %s", action, ctx.author.id)
 
