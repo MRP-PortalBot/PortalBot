@@ -5,6 +5,8 @@ from colorsys import hsv_to_rgb
 import io
 import os
 
+MAX_REWARDS = 80
+
 import discord
 
 from utils.database.core_levels import CoreLevels
@@ -20,8 +22,8 @@ def parse_rewards(text):
         raise ValueError("Check the CSV quoting and columns.") from error
     if rows and [cell.strip().casefold() for cell in rows[0]] == ["role", "xp"]:
         rows.pop(0)
-    if not 1 <= len(rows) <= 25:
-        raise ValueError("Enter 1–25 rewards in role,xp format.")
+    if not 1 <= len(rows) <= MAX_REWARDS:
+        raise ValueError(f"Enter 1–{MAX_REWARDS} rewards in role,xp format.")
     entries = []
     names = set()
     for number, row in enumerate(rows, 1):
@@ -108,10 +110,26 @@ class RewardImportPreview(ConfirmOperation):
             if self.use_rainbow:
                 action += f" · `{self.colors[role if role is not None else name]}`"
             lines.append(f"{discord.utils.escape_markdown(name)} · {xp:,} XP · {action}")
-        embed = discord.Embed(title="Review leveling rewards", description="\n".join(lines)[:4096])
+        count = len(lines)
+        shown = lines[:20]
+        if count > len(shown):
+            shown.append(f"Showing the first {len(shown)} of {count} roles. Download the full preview to review every row.")
+        embed = discord.Embed(title="Review leveling rewards", description="\n".join(shown))
         if self.hold:
             embed.set_footer(text="Role creation awaits Beta approval for this guild.")
         return embed
+
+    @discord.ui.button(label="Download full preview")
+    async def download(self, interaction, button):
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["role", "xp", "action", "planned_color"])
+        for name, xp, role in self.plan:
+            color = self.colors[role if role is not None else name] if self.use_rainbow else ""
+            safe_name = "'" + name if name.startswith(("=", "+", "-", "@")) else name
+            writer.writerow([safe_name, xp, "Existing role" if role else "Create role", color])
+        with discord.File(io.BytesIO(output.getvalue().encode("utf-8")), "reward-import-preview.csv") as file:
+            await interaction.response.send_message(file=file, ephemeral=True)
 
     async def apply(self, interaction):
         await self.save(interaction, self.use_rainbow, self.colors if self.use_rainbow else {})
@@ -133,7 +151,7 @@ class RewardBulkModal(discord.ui.Modal, title="Import leveling rewards"):
         if upload:
             self.source = discord.ui.FileUpload(min_values=1, max_values=1)
             self.add_item(discord.ui.Label(text="Rewards CSV", component=self.source,
-                                           description="UTF-8 CSV with columns role,xp. Maximum 25 rewards."))
+                                           description=f"UTF-8 CSV with columns role,xp. Maximum {MAX_REWARDS} rewards."))
         else:
             self.source = discord.ui.TextInput(label="One role,xp pair per line", style=discord.TextStyle.paragraph,
                                                placeholder="Scout,100\nBuilder,450", max_length=4000)

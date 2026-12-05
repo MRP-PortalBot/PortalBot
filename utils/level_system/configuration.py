@@ -67,6 +67,17 @@ class LevelingOptions(ScopedAdminView):
 
         await interaction.response.send_modal(RewardBulkModal(self, upload=True))
 
+    @discord.ui.button(label="Download default CSV", row=4)
+    async def download_template(self, interaction, button):
+        from pathlib import Path
+
+        template = Path(__file__).with_name("minecraft-realm-portal-rewards.csv")
+        with discord.File(template) as file:
+            await interaction.response.send_message(
+                "Minecraft Realm Portal’s 80 default reward roles. Edit the role and XP columns, then use Upload rewards CSV.",
+                file=file, ephemeral=True,
+            )
+
     @discord.ui.button(label="Auto rainbow colors", row=4)
     async def rainbow(self, interaction, button):
         from .bulk_rewards import reapply_reward_colors, reward_edit_locks

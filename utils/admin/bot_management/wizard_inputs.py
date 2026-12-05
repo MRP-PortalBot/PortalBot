@@ -125,7 +125,7 @@ async def leveling_input(wizard, interaction, repository, field):
             await action.callback(clicked)
         wizard.add_item(PanelButton(action.label, edit, row=3))
     if field == "rewards":
-        for bulk in (view.paste_rewards, view.upload_rewards, view.rainbow):
+        for bulk in (view.paste_rewards, view.upload_rewards, view.rainbow, view.download_template):
             async def submit(clicked, action=bulk):
                 await action.callback(clicked)
             wizard.add_item(PanelButton(bulk.label, submit, row=3))
