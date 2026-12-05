@@ -293,9 +293,8 @@ class MinecraftPublications:
                             subtitle = f'{subtitle} · {scoped["label"]}'
                         observed = await repo.latest_observation(scoped["id"] if scoped else None, season=selected_season)
                         heading = season_title(title, selected_season)
-                        embed = discord.Embed()
                         entries = [(xuid, totals[xuid]) for xuid in ranking]
-                        digest = signature_for("captain-parity-v1", entries, names, heading, subtitle,
+                        digest = signature_for("leaderboard-attachment-v1", entries, names, heading, subtitle,
                                                settings.get("background"), settings.get("accent"), bool(observed))
                         if not await self.needs_update(repo, channel, kind, key, digest):
                             continue
@@ -304,10 +303,9 @@ class MinecraftPublications:
                             0, label=heading, subtitle=subtitle, zone=zone, background=settings.get('background', '#101a25'),
                             highlight=settings.get('accent', '#f6b46d'),
                         )
-                        embed.set_image(url="attachment://leaderboard.png")
                         file = discord.File(io.BytesIO(image), "leaderboard.png")
                         try:
-                            await self.deliver(repo, channel, kind, key, identifier, embed=embed,
+                            await self.deliver(repo, channel, kind, key, identifier,
                                                file=file, view=LeaderboardBrowse(), signature=digest)
                         finally:
                             file.close()

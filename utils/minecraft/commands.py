@@ -154,10 +154,9 @@ class LeaderboardPages(discord.ui.View):
         await interaction.response.send_message("This leaderboard is unavailable to you.", ephemeral=True)
         return False
 
-    def embed(self):
+    def update_navigation(self):
         self.previous.disabled = self.page == 0
         self.next.disabled = self.page == self.last
-        return discord.Embed()
 
     async def image(self):
         image = await asyncio.to_thread(
@@ -169,11 +168,10 @@ class LeaderboardPages(discord.ui.View):
 
     async def show_page(self, interaction):
         await interaction.response.defer()
-        embed = self.embed()
-        embed.set_image(url="attachment://leaderboard.png")
+        self.update_navigation()
         file = await self.image()
         try:
-            await interaction.edit_original_response(embed=embed, attachments=[file], view=self)
+            await interaction.edit_original_response(embed=None, attachments=[file], view=self)
         finally:
             file.close()
 
@@ -370,11 +368,10 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
         community = options.get("title") or branding.get("author_name") or prefs.get("display_name") or interaction.guild.name
         view = LeaderboardPages(interaction, rankings, names, season_title(community, selected_season), label,
                                 options, observed, zone)
-        embed = view.embed()
-        embed.set_image(url="attachment://leaderboard.png")
+        view.update_navigation()
         file = await view.image()
         try:
-            await interaction.edit_original_response(embed=embed, view=view, attachments=[file],
+            await interaction.edit_original_response(embed=None, view=view, attachments=[file],
                                                      allowed_mentions=discord.AllowedMentions.none())
         finally:
             file.close()
