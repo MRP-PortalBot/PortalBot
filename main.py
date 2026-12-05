@@ -18,7 +18,7 @@ from pygit2 import Repository, GIT_DESCRIBE_TAGS
 
 from utils.database import __database as database
 from utils.database.core_beta import CoreBetaDatabase, CORE_SCHEMA
-from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
+from utils.database.core_configuration import BETA_TEST_CHANNELS, MRP_TEST_GUILD, MRP_TEST_CHANNEL, CoreConfiguration
 from utils.admin.bot_management.__bm_logic import get_bot_data_for_server
 from utils.core_features.__constants import DEFAULT_PREFIX
 from utils.core_features.__guild import COMMAND_MODULES, platform_administrator, require_module, module_enabled
@@ -61,9 +61,9 @@ class PBCommandTree(app_commands.CommandTree):
         module = COMMAND_MODULES.get((interaction.data or {}).get("name"))
         core = self.bot.core_database
         if core:
-            if interaction.guild_id not in BETA_TEST_CHANNELS or (
-                module and not await self.bot.core_module_enabled(interaction.guild_id, module)
-            ):
+            if (interaction.guild_id not in BETA_TEST_CHANNELS
+                    or interaction.guild_id == MRP_TEST_GUILD and interaction.channel_id != MRP_TEST_CHANNEL
+                    or module and not await self.bot.core_module_enabled(interaction.guild_id, module)):
                 if interaction.type is discord.InteractionType.autocomplete:
                     await interaction.response.autocomplete([])
                 else:

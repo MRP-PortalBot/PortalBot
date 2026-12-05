@@ -43,3 +43,8 @@ Realm provision, Build announcement and question repost writes reserve their ope
 3. Check online/offline and stale display with known players. Preview historical activity without confirming, and compare daily timelines and graphical leaderboard Browse.
 4. Save a publication draft, verify the active publication is unchanged, then review and confirm the draft in the authorized testing channel. Exercise restart recovery only on designated Beta messages.
 5. Verify /profile view follows module availability and confirm that P3+ sync still supports global, all approved guilds and individual guilds.
+
+
+## MRP Beta testing channel
+
+Beta accepts general guild features in Minecraft Realm Portal (`587495640502763521`) through test channel `1578922797949001939`. Run `/configure setup` there to review module settings. The original Beta MRP management binding and separately approved external-resource gates continue to apply.

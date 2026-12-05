@@ -3,7 +3,7 @@ from discord.ext import commands
 
 from utils.helpers.__logging_module import get_log
 from utils.database import __database as database
-from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
+from utils.database.core_configuration import BETA_TEST_CHANNELS, MRP_TEST_CHANNEL, MRP_TEST_GUILD, CoreConfiguration
 # Use the normalized creator/repair function we added earlier
 from utils.admin.bot_management.__bm_logic import _ensure_botdata_for_guild
 
@@ -22,6 +22,8 @@ class BotManagementListeners(commands.Cog):
         if core:
             if guild.id in BETA_TEST_CHANNELS:
                 await CoreConfiguration(core).register_guild(guild.id)
+                if guild.id == MRP_TEST_GUILD:
+                    await self.sync_mrp_test(guild)
             return
         _log.info(f"Joined guild {guild.name} ({guild.id}); ensuring BotData.")
         with database.db.connection_context():
@@ -49,6 +51,25 @@ class BotManagementListeners(commands.Cog):
             except discord.HTTPException:
                 _log.warning("Could not send the setup welcome in guild %s", guild.id)
             return
+
+    @commands.Cog.listener()
+    async def on_guild_channel_create(self, channel):
+        if (getattr(self.bot, "core_database", None) and channel.id == MRP_TEST_CHANNEL
+                and channel.guild.id == MRP_TEST_GUILD):
+            await self.sync_mrp_test(channel.guild)
+
+    async def sync_mrp_test(self, guild):
+        channel = guild.get_channel(MRP_TEST_CHANNEL)
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != guild.id:
+            _log.warning("MRP Beta command sync is waiting for the approved test channel.")
+            return
+        from utils.admin.admin_core.beta_sync import sync_beta_commands
+
+        try:
+            await sync_beta_commands(self.bot)
+            _log.info("MRP Beta commands synced for the approved test channel.")
+        except (discord.HTTPException, discord.app_commands.AppCommandError) as error:
+            _log.warning("MRP Beta command sync failed (%s)", type(error).__name__)
 
     # Optional: log leaves or clean up if you store per-guild caches
     @commands.Cog.listener()

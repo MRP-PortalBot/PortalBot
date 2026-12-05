@@ -8,7 +8,7 @@ import random
 import datetime
 
 from utils.database import __database as database
-from utils.database.core_configuration import BETA_TEST_CHANNELS
+from utils.database.core_configuration import BETA_TEST_CHANNELS, MRP_TEST_CHANNEL, MRP_TEST_GUILD
 from utils.database.core_levels import CoreLevels
 from utils.helpers.__logging_module import get_log
 from utils.core_features.__common import calculate_level
@@ -27,6 +27,8 @@ class LevelSystemListener(commands.Cog):
         core = getattr(self.bot, "core_database", None)
         if core:
             if not isinstance(message.author, discord.Member) or message.author.bot or message.guild.id not in BETA_TEST_CHANNELS:
+                return
+            if message.guild.id == MRP_TEST_GUILD and message.channel.id != MRP_TEST_CHANNEL:
                 return
             repository = CoreLevels(core)
             award = await repository.award_message_xp(
