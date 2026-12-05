@@ -10,6 +10,9 @@ def prefer_presence(stories, samples, *, max_gap=45):
     coverage, primary = [], []
     previous = None
     for stamp, online in sorted(samples, key=lambda item: item[0]):
+        if online is None:
+            previous = None
+            continue
         if previous:
             start, before = previous
             if 0 < (stamp-start).total_seconds() <= max_gap:

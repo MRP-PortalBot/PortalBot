@@ -16,10 +16,25 @@ class CoreMinecraft:
 
     async def connections(self):
         return await self.database.fetch("""
-            SELECT id, label, state, COALESCE(JSON_VALUE(settings, '$.is_default'), 0) AS is_default
+            SELECT id, realm_id, label, state, COALESCE(JSON_VALUE(settings, '$.is_default'), 0) AS is_default
             FROM realm_connections
             WHERE guild_id=%s ORDER BY label, id
         """, (self.guild_id,))
+
+    async def seasons(self):
+        return await self.database.fetch("""SELECT id,season_number,name,status FROM community_seasons
+            WHERE guild_id=%s ORDER BY season_number DESC""", (self.guild_id,))
+
+    async def archive_season(self, actor, season_number):
+        def operation(conn):
+            found = rows(conn, """SELECT status FROM community_seasons
+                WHERE guild_id=%s AND season_number=%s FOR UPDATE""", (self.guild_id, season_number))
+            if not found or found[0]["status"] == "active":
+                raise ValueError("Only a non-active season can be archived.")
+            rows(conn, "UPDATE community_seasons SET status='archived' WHERE guild_id=%s AND season_number=%s",
+                 (self.guild_id, season_number))
+            audit_minecraft(conn, self.guild_id, actor, "archive_season", str(season_number))
+        await self.database.transaction(operation)
 
     async def season(self, season_number=None):
         condition = "status='active'" if season_number is None else "season_number=%s"
@@ -104,7 +119,7 @@ class CoreMinecraft:
         records = await self.database.fetch("""
             SELECT c.state,p.observed_at,p.online_xuids,t.last_attempt_at,t.last_success_at,t.outcome
             FROM realm_connections c
-            LEFT JOIN realm_presence p ON p.guild_id=c.guild_id AND p.connection_id=c.id
+            LEFT JOIN realm_presence p ON p.guild_id=c.guild_id AND p.connection_id=c.id AND JSON_TYPE(p.online_xuids)='ARRAY'
             LEFT JOIN realm_collection_state t ON t.guild_id=c.guild_id AND t.connection_id=c.id AND t.job='collection'
             WHERE c.guild_id=%s AND c.id=%s
             ORDER BY p.observed_at DESC LIMIT 1
@@ -121,6 +136,16 @@ class CoreMinecraft:
             WHERE a.xuid IN ({placeholders})
         """, (self.guild_id, *xuids))
         return {str(record["xuid"]): record for record in records}
+
+    async def cached_player_names(self, connection_id=None):
+        clause = "" if connection_id is None else " AND connection_id=%s"
+        args = (self.guild_id,) if connection_id is None else (self.guild_id, snowflake(connection_id))
+        found = await self.database.fetch(f"""SELECT state FROM realm_panel_sessions WHERE
+            guild_id=%s AND session_key='player_names'{clause} ORDER BY updated_at""", args)
+        names = {}
+        for record in found:
+            names.update(json.loads(record["state"]))
+        return names
 
     async def presence(self, *, connection_id=None, season=None, start=None, end=None):
         filters = ["p.guild_id=%s"]
@@ -170,7 +195,7 @@ class CoreMinecraft:
             rows(conn, """
                 INSERT INTO realm_connections(guild_id,realm_id,label,state,auth_ref,settings,interval_seconds)
                 VALUES(%s,%s,%s,'authorized',%s,JSON_OBJECT('account_ref',%s),300)
-                ON DUPLICATE KEY UPDATE label=VALUES(label), state='authorized', auth_ref=VALUES(auth_ref),
+                ON DUPLICATE KEY UPDATE state='authorized', auth_ref=VALUES(auth_ref),
                   interval_seconds=300, settings=JSON_SET(COALESCE(settings,JSON_OBJECT()),'$.account_ref',%s)
             """, (self.guild_id, snowflake(realm_id), label[:255], uuid4().hex, account_ref, account_ref))
             audit_minecraft(conn, self.guild_id, actor, "connect_realm", str(realm_id))
@@ -212,6 +237,7 @@ class CoreMinecraft:
             if not found:
                 return
             identity = (self.guild_id, connection["id"])
+            result = outcome
             if observed_at is not None:
                 stamp = observed_at.astimezone(timezone.utc).replace(tzinfo=None)
                 previous = rows(conn, """
@@ -220,18 +246,23 @@ class CoreMinecraft:
                       AND p.connection_id=t.connection_id AND p.observed_at=t.last_success_at
                     WHERE t.guild_id=%s AND t.connection_id=%s AND t.job='collection' AND t.outcome='success'
                 """, identity)
-                xuids = {str(snowflake(player.xuid)) for player in players}
+                complete = all(type(player.online) is bool for player in players)
+                if not complete:
+                    result = "incomplete"
+                online = [player for player in players if player.online is True]
+                xuids = sorted({str(snowflake(player.xuid)) for player in online})
+                roster = xuids if complete else {"outcome": result, "online": xuids}
                 rows(conn, """
                     INSERT IGNORE INTO realm_presence(guild_id,connection_id,observed_at,online_xuids)
                     VALUES(%s,%s,%s,%s)
-                """, (*identity, stamp, json.dumps(sorted(xuids))))
-                if previous:
+                """, (*identity, stamp, json.dumps(roster)))
+                if previous and complete:
                     start = previous[0]["last_success_at"]
-                    if timedelta(0) < stamp - start <= timedelta(seconds=330):
+                    if timedelta(0) < stamp - start <= timedelta(seconds=45):
                         with conn.cursor() as cursor:
                             sessions = [
                                 (*identity, xuid, sha256(f"{xuid}:{start}:{stamp}".encode()).hexdigest(), start, stamp)
-                                for xuid in sorted(set(json.loads(previous[0]["online_xuids"])) & xuids)
+                                for xuid in sorted(set(json.loads(previous[0]["online_xuids"])))
                             ]
                             if sessions:
                                 cursor.executemany("""
@@ -239,24 +270,62 @@ class CoreMinecraft:
                                       (guild_id,connection_id,xuid,session_key,started_at,ended_at,method)
                                     VALUES (%s,%s,%s,%s,%s,%s,'live_presence')
                                 """, sessions)
-                names = {str(snowflake(player.xuid)): player.name[:64] for player in players if player.name}
+                names = {str(snowflake(player.xuid)): player.name[:64] for player in online if player.name}
                 if names:
                     rows(conn, """
                         INSERT INTO realm_panel_sessions(guild_id,connection_id,session_key,state,updated_at)
                         VALUES(%s,%s,'player_names',%s,UTC_TIMESTAMP(6))
-                        ON DUPLICATE KEY UPDATE state=VALUES(state),updated_at=VALUES(updated_at)
+                        ON DUPLICATE KEY UPDATE state=JSON_MERGE_PATCH(state,VALUES(state)),updated_at=VALUES(updated_at)
                     """, (*identity, json.dumps(names)))
+                if not complete:
+                    stamp = None
             else:
                 stamp = None
+                rows(conn, """
+                    INSERT IGNORE INTO realm_presence(guild_id,connection_id,observed_at,online_xuids)
+                    VALUES(%s,%s,UTC_TIMESTAMP(6),%s)
+                """, (*identity, json.dumps({"outcome": result})))
             rows(conn, """
                 INSERT INTO realm_collection_state(guild_id,connection_id,job,last_attempt_at,last_success_at,outcome)
                 VALUES(%s,%s,'collection',UTC_TIMESTAMP(6),%s,%s)
                 ON DUPLICATE KEY UPDATE last_attempt_at=VALUES(last_attempt_at),
                 last_success_at=COALESCE(VALUES(last_success_at),last_success_at),outcome=VALUES(outcome)
-            """, (*identity, stamp, outcome))
+            """, (*identity, stamp, result))
 
         await self.database.transaction(operation)
 
+
+    async def import_activity(self, actor, connection, observations):
+        from hashlib import sha256
+
+        def operation(conn):
+            identity = (self.guild_id, connection["id"])
+            valid = rows(conn, """SELECT id FROM realm_connections
+                WHERE guild_id=%s AND id=%s AND auth_ref=%s AND state='authorized' FOR UPDATE""",
+                (*identity, connection["auth_ref"]))
+            if not valid:
+                raise ValueError("The connection changed. Preview the import again.")
+            inserted = 0
+            with conn.cursor() as cursor:
+                for item in observations:
+                    start = item.start.astimezone(timezone.utc).replace(tzinfo=None)
+                    end = item.end.astimezone(timezone.utc).replace(tzinfo=None)
+                    evidence = sha256(f"stories:{item.xuid}:{start}:{end}".encode()).hexdigest()
+                    cursor.execute("""INSERT IGNORE INTO realm_observations
+                        (guild_id,connection_id,evidence_key,xuid,provider,raw_start,raw_end,parsed_start,parsed_end,status,
+                         first_observed,last_observed)
+                        VALUES(%s,%s,%s,%s,'bedrock_stories',%s,%s,%s,%s,'observed',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))""",
+                        (*identity, evidence, item.xuid, item.raw_start, item.raw_end, start, end))
+                    if cursor.rowcount:
+                        cursor.execute("""INSERT IGNORE INTO realm_sessions
+                            (guild_id,connection_id,session_key,xuid,started_at,ended_at,method)
+                            VALUES(%s,%s,%s,%s,%s,%s,'stories_timeline')""",
+                            (*identity, evidence, item.xuid, start, end))
+                        inserted += cursor.rowcount
+            audit_minecraft(conn, self.guild_id, actor, "backfill_activity", str(connection["id"]))
+            return inserted
+
+        return await self.database.transaction(operation)
 
     async def save_season(self, actor, number, name, start, end, logo):
         from urllib.parse import urlsplit
@@ -310,7 +379,7 @@ class CoreMinecraft:
 
         await self.database.transaction(operation)
 
-    async def publication_config(self, actor, kind, connection_id, settings):
+    async def publication_config(self, actor, kind, connection_id, settings, *, stage=False, confirm=False):
         if kind not in {"panel", "timeline", "leaderboard", "story"}:
             raise ValueError("Unknown publication feature")
         if kind in {"panel", "story"} and connection_id is None:
@@ -324,12 +393,20 @@ class CoreMinecraft:
                              (self.guild_id, snowflake(connection_id)))
                 if not found:
                     raise ValueError("Connection is unavailable in this guild")
+            rows(conn, "SELECT guild_id FROM guilds WHERE guild_id=%s FOR UPDATE", (self.guild_id,))
+            current = rows(conn, """SELECT details FROM realm_publications
+                WHERE guild_id=%s AND kind=%s AND publication_key=%s FOR UPDATE""", (self.guild_id, kind, key))
+            active = json.loads(current[0]["details"]) if current else {"enabled": False}
+            if confirm and active.get("pending_configuration") != settings:
+                raise ValueError("These publication settings changed. Review the new draft.")
+            details = active | {"pending_configuration": settings} if stage else settings
             rows(conn, """
                 INSERT INTO realm_publications(guild_id,connection_id,kind,publication_key,channel_id,state,details)
                 VALUES(%s,%s,%s,%s,%s,'configuration',%s)
                 ON DUPLICATE KEY UPDATE details=VALUES(details)
-            """, (self.guild_id, connection_id, kind, key, channel, json.dumps(settings)))
-            audit_minecraft(conn, self.guild_id, actor, "configure_publication", key)
+            """, (self.guild_id, connection_id, kind, key, channel, json.dumps(details)))
+            action = "stage_publication" if stage else "activate_publication" if confirm else "configure_publication"
+            audit_minecraft(conn, self.guild_id, actor, action, key)
 
         await self.database.transaction(operation)
 
@@ -341,6 +418,24 @@ class CoreMinecraft:
         for record in records:
             record["details"] = json.loads(record["details"])
         return records
+
+    async def repair_candidates(self):
+        return await self.database.fetch("""SELECT kind,publication_key,message_id FROM realm_publications
+            WHERE guild_id=%s AND channel_id=%s AND state='published' AND message_id IS NOT NULL
+            ORDER BY id DESC""", (self.guild_id, BETA_MINECRAFT_CHANNELS[self.guild_id]))
+
+    async def mark_missing_publication(self, actor, record):
+        def operation(conn):
+            with conn.cursor() as cursor:
+                cursor.execute("""UPDATE realm_publications SET state='repair',message_id=NULL,signature=NULL
+                    WHERE guild_id=%s AND channel_id=%s AND kind=%s AND publication_key=%s
+                    AND message_id=%s AND state='published'""",
+                    (self.guild_id, BETA_MINECRAFT_CHANNELS[self.guild_id], record["kind"],
+                     record["publication_key"], record["message_id"]))
+                if cursor.rowcount != 1:
+                    raise ValueError("The publication changed. Reopen the repair view.")
+            audit_minecraft(conn, self.guild_id, actor, "repair_publication", record["publication_key"])
+        await self.database.transaction(operation)
 
     async def reserve_publication(self, kind, key, connection_id, day=None, *, archive=None):
         channel = BETA_MINECRAFT_CHANNELS[self.guild_id]
@@ -354,6 +449,11 @@ class CoreMinecraft:
                       "archived" if archive is not None else "sending", day,
                       json.dumps(archive) if archive is not None else None))
                 created = cursor.rowcount == 1
+                if not created and archive is None:
+                    cursor.execute("""UPDATE realm_publications SET state='sending',pending_since=UTC_TIMESTAMP(6)
+                        WHERE guild_id=%s AND channel_id=%s AND kind=%s AND publication_key=%s AND state='repair'""",
+                        (self.guild_id, channel, kind, key))
+                    created = cursor.rowcount == 1
             if created:
                 return True, None
             found = rows(conn, """
@@ -364,11 +464,33 @@ class CoreMinecraft:
 
         return await self.database.transaction(operation)
 
+    async def publication_signature(self, kind, key):
+        found = await self.database.fetch("""SELECT signature FROM realm_publications
+            WHERE guild_id=%s AND channel_id=%s AND kind=%s AND publication_key=%s AND state='published'""",
+            (self.guild_id, BETA_MINECRAFT_CHANNELS[self.guild_id], kind, key))
+        return found[0]["signature"] if found else None
+
+    async def record_publication_signature(self, kind, key, signature):
+        await self.database.transaction(lambda conn: rows(conn, """
+            UPDATE realm_publications SET signature=%s WHERE guild_id=%s AND channel_id=%s
+                AND kind=%s AND publication_key=%s AND state='published'
+        """, (signature, self.guild_id, BETA_MINECRAFT_CHANNELS[self.guild_id], kind, key)))
+
     async def finish_publication(self, kind, key, message_id):
         await self.database.transaction(lambda conn: rows(conn, """
             UPDATE realm_publications SET message_id=%s,state='published',pending_since=NULL
             WHERE guild_id=%s AND kind=%s AND publication_key=%s AND state='sending' AND channel_id=%s
         """, (message_id, self.guild_id, kind, key, BETA_MINECRAFT_CHANNELS[self.guild_id])))
+
+    async def leaderboard_for_message(self, message_id):
+        found = await self.database.fetch("""
+            SELECT p.connection_id,COALESCE(JSON_VALUE(c.details,'$.scope'),'current') AS scope
+            FROM realm_publications p JOIN realm_publications c
+              ON c.guild_id=p.guild_id AND c.kind=p.kind AND (c.connection_id <=> p.connection_id)
+            WHERE p.guild_id=%s AND p.channel_id=%s AND p.message_id=%s AND p.kind='leaderboard'
+              AND p.state='published' AND c.state='configuration' AND JSON_EXTRACT(c.details,'$.enabled')=JSON_EXTRACT('true','$')
+        """, (self.guild_id, BETA_MINECRAFT_CHANNELS[self.guild_id], snowflake(message_id)))
+        return found[0] if found else None
 
     async def linked_xuid(self, discord_id):
         records = await self.database.fetch("""

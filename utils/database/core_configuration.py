@@ -94,6 +94,16 @@ class GuildConfig:
         )
 
 
+def ensure_edit_revision(conn, guild_id, guard):
+    if guard is None:
+        return
+    module, entity, revision = guard
+    found = rows(conn, """SELECT edit_revision FROM configuration_progress
+        WHERE guild_id=%s AND module=%s AND entity_id=%s FOR UPDATE""", (guild_id, module, entity))
+    if not found or found[0]["edit_revision"] != revision:
+        raise ValueError("This setup step changed. Reopen Setup to resume.")
+
+
 class CoreConfiguration:
     def __init__(self, database):
         self._database = database
@@ -160,7 +170,7 @@ class CoreConfiguration:
         )
         return configured_prefix(records[0]["extra_info"]) if records else None
 
-    async def set_setting(self, guild_id, actor_id, category, field, value, *, feature=""):
+    async def set_setting(self, guild_id, actor_id, category, field, value, *, feature="", guard=None):
         guild_id, actor_id = snowflake(guild_id), snowflake(actor_id)
         if guild_id not in BETA_TEST_CHANNELS or actor_id >= SYNTHETIC_ID_START:
             raise PermissionError("Only the authorized Beta guild can edit these settings.")
@@ -198,6 +208,7 @@ class CoreConfiguration:
             raise ValueError("This setting is unavailable in Beta.")
 
         def operation(conn):
+            ensure_edit_revision(conn, guild_id, guard)
             parent = rows(conn, "SELECT setup_step FROM guild_preferences WHERE guild_id=%s FOR UPDATE", (guild_id,))
             if not parent:
                 raise ValueError("Guild configuration is unavailable.")
@@ -242,6 +253,23 @@ class CoreConfiguration:
 
         return await self._database.transaction(operation)
 
+    async def finish_setup(self, guild_id, actor_id):
+        guild_id, actor_id = snowflake(guild_id), snowflake(actor_id)
+        if guild_id not in BETA_TEST_CHANNELS or actor_id >= SYNTHETIC_ID_START:
+            raise PermissionError("Only the authorized Beta guild can finish setup.")
+
+        def operation(conn):
+            found = rows(conn, "SELECT setup_step FROM guild_preferences WHERE guild_id=%s FOR UPDATE", (guild_id,))
+            if not found or found[0]["setup_step"] >= 6:
+                return
+            rows(conn, "UPDATE guild_preferences SET setup_step=6 WHERE guild_id=%s", (guild_id,))
+            rows(conn, """INSERT INTO audit_events
+                (guild_id,actor_id,category,action,target_key,previous_value,current_value,occurred_at)
+                VALUES(%s,%s,'setup','complete','setup_step',%s,'6',UTC_TIMESTAMP(6))""",
+                (guild_id, actor_id, json.dumps(found[0]["setup_step"])))
+
+        await self._database.transaction(operation)
+
     async def branding(self, guild_id, feature, *, inherit=True):
         guild_id = snowflake(guild_id)
         if guild_id not in BETA_TEST_CHANNELS:
@@ -270,9 +298,11 @@ class CoreConfiguration:
         guild_id = snowflake(guild_id)
         if guild_id not in BETA_TEST_CHANNELS:
             return {}
+        legacy = "audit" if route == "configuration.audit" else route
         found = await self._database.fetch("""
-            SELECT channel_id,role_id FROM guild_routes WHERE guild_id=%s AND route=%s
-        """, (guild_id, route))
+            SELECT channel_id,role_id FROM guild_routes
+            WHERE guild_id=%s AND route IN (%s,%s) ORDER BY (route=%s) DESC LIMIT 1
+        """, (guild_id, route, legacy, route))
         return found[0] if found else {}
 
     async def role_grants(self, guild_id, module):
@@ -284,13 +314,14 @@ class CoreConfiguration:
         """, (guild_id, module))
         return [record["role_id"] for record in records]
 
-    async def set_role_grants(self, guild_id, actor_id, module, role_ids):
+    async def set_role_grants(self, guild_id, actor_id, module, role_ids, *, guard=None):
         guild_id, actor_id = snowflake(guild_id), snowflake(actor_id)
         if guild_id not in BETA_TEST_CHANNELS or actor_id >= SYNTHETIC_ID_START or module not in DELEGATED_MODULES:
             raise PermissionError("This guild cannot change these grants.")
         role_ids = sorted({snowflake(role_id) for role_id in role_ids})
 
         def operation(conn):
+            ensure_edit_revision(conn, guild_id, guard)
             rows(conn, "SELECT guild_id FROM guild_preferences WHERE guild_id=%s FOR UPDATE", (guild_id,))
             rows(conn, "INSERT IGNORE INTO guild_modules(guild_id,module,enabled) VALUES(%s,%s,0)",
                  (guild_id, module))

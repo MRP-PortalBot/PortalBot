@@ -16,7 +16,7 @@ class CoreQuestions:
             """, (guild_id,))
         return result[0]["local_post_time"] if result else None
 
-    async def claim_post(self, guild_id, date, now):
+    async def claim_post(self, guild_id, date, now, *, question_id=None):
         if guild_id not in BETA_TEST_CHANNELS:
             return None
         def operation(conn):
@@ -29,13 +29,17 @@ class CoreQuestions:
             if not route or rows(conn, """SELECT question_id FROM daily_question_posts
                 WHERE guild_id=%s AND local_date=%s""", (guild_id, date)):
                 return None
-            query = """SELECT q.id,q.display_order,q.body FROM questions q
-                LEFT JOIN question_rotation r ON q.id=r.question_id AND r.guild_id=%s
-                WHERE q.enabled=1 AND COALESCE(r.used,0)=0 ORDER BY q.id LIMIT 1"""
-            question = rows(conn, query, (guild_id,))
-            if not question:
-                rows(conn, "UPDATE question_rotation SET used=0 WHERE guild_id=%s", (guild_id,))
+            if question_id is not None:
+                question = rows(conn, "SELECT id,display_order,body FROM questions WHERE id=%s AND enabled=1",
+                                (snowflake(question_id),))
+            else:
+                query = """SELECT q.id,q.display_order,q.body FROM questions q
+                    LEFT JOIN question_rotation r ON q.id=r.question_id AND r.guild_id=%s
+                    WHERE q.enabled=1 AND COALESCE(r.used,0)=0 ORDER BY q.id LIMIT 1"""
                 question = rows(conn, query, (guild_id,))
+                if not question:
+                    rows(conn, "UPDATE question_rotation SET used=0 WHERE guild_id=%s", (guild_id,))
+                    question = rows(conn, query, (guild_id,))
             if not question:
                 return None
             selected = question[0]
@@ -98,3 +102,40 @@ class CoreQuestions:
                 """, (question,))[0]
 
         return await self._database.transaction(operation)
+
+    async def suggest(self, guild_id, actor, display_name, body):
+        guild_id, actor = map(snowflake, (guild_id, actor))
+        if guild_id not in BETA_TEST_CHANNELS or not body.strip() or len(body) > 1000:
+            raise ValueError("Enter a suggestion of 1–1000 characters in an approved guild.")
+        await self._database.transaction(lambda conn: rows(conn, """
+            INSERT INTO question_suggestions(guild_id,submitter_id,submitter_name,body,status,submitted_at)
+            VALUES(%s,%s,%s,%s,'pending',UTC_TIMESTAMP(6))
+        """, (guild_id, actor, display_name[:255], body)))
+
+    async def bank(self, guild_id):
+        if guild_id not in BETA_TEST_CHANNELS:
+            raise PermissionError("This guild is not approved.")
+        return await self._database.fetch("SELECT id,body,enabled FROM questions ORDER BY id")
+
+    async def save_question(self, guild_id, actor, body, *, question=None, enabled=True):
+        if guild_id not in BETA_TEST_CHANNELS or not 0 < len(body.strip()) <= 1000:
+            raise ValueError("Enter a question of 1–1000 characters.")
+
+        def operation(conn):
+            permission = rows(conn, "SELECT tier FROM platform_permits WHERE discord_id=%s FOR UPDATE",
+                              (snowflake(actor),))
+            if not permission or permission[0]["tier"] < 2:
+                raise PermissionError("Platform permit level 2 is required.")
+            if question:
+                prior = rows(conn, "SELECT body,enabled FROM questions WHERE id=%s FOR UPDATE", (question["id"],))
+                if not prior or prior[0]["body"] != question["body"] or prior[0]["enabled"] != question["enabled"]:
+                    raise ValueError("The question changed. Open the bank again.")
+                rows(conn, "UPDATE questions SET body=%s,enabled=%s WHERE id=%s", (body, enabled, question["id"]))
+                identifier = question["id"]
+            else:
+                rows(conn, "INSERT INTO questions(body,enabled) VALUES(%s,%s)", (body, enabled))
+                identifier = rows(conn, "SELECT LAST_INSERT_ID() AS id")[0]["id"]
+            rows(conn, """INSERT INTO audit_events(guild_id,actor_id,category,action,target_key,occurred_at)
+                VALUES(%s,%s,'daily_questions','bank_edit',%s,UTC_TIMESTAMP(6))""", (guild_id, actor, str(identifier)))
+
+        await self._database.transaction(operation)

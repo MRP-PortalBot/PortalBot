@@ -14,6 +14,7 @@ from utils.database.core_configuration import BETA_MINECRAFT_CHANNELS, CoreConfi
 from utils.database.core_minecraft import CoreMinecraft
 from .activity_credit import ActivityRows, credited_totals
 from .presence import prefer_presence
+from .leaderboard_image import render_page
 from .admin import MinecraftAdminView
 from .daily_timeline import UTC, aggregate, duration, fallback, render, window
 
@@ -43,47 +44,7 @@ async def configure(interaction):
     summary = "\n".join(f'{row["id"]} · {row["label"]} ({row["state"]})' for row in connections)
     embed.add_field(name="Realm connections", value=summary[:1000] or "No Realm connections", inline=False)
     view = MinecraftAdminView(interaction)
-    if connections:
-        default_view = DefaultConnectionView(interaction, connections)
-        select = default_view.children[0]
-        default_view.remove_item(select)
-        select.row = 2
-        view.add_item(select)
     await interaction.edit_original_response(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
-
-
-class DefaultConnectionView(discord.ui.View):
-    def __init__(self, interaction, connections):
-        super().__init__(timeout=300)
-        self.owner_id = interaction.user.id
-        self.guild_id = interaction.guild_id
-        options = [
-            discord.SelectOption(label=row["label"][:100], value=str(row["id"]), default=bool(int(row["is_default"])))
-            for row in connections[:25]
-        ]
-        select = discord.ui.Select(placeholder="Choose the default Realm", options=options)
-        select.callback = self.set_default
-        self.add_item(select)
-
-    async def interaction_check(self, interaction):
-        if (interaction.user.id, interaction.guild_id) == (self.owner_id, self.guild_id):
-            if interaction.permissions.administrator and repository(interaction):
-                return True
-        await interaction.response.send_message("Discord Administrator permission is required.", ephemeral=True)
-        return False
-
-    async def set_default(self, interaction):
-        select = self.children[0]
-        connection_id = select.values[0]
-        await interaction.response.defer()
-        try:
-            await repository(interaction).set_default(interaction.user.id, connection_id)
-        except ValueError as error:
-            await interaction.followup.send(str(error), ephemeral=True)
-            return
-        for option in select.options:
-            option.default = option.value == connection_id
-        await interaction.edit_original_response(view=self)
 
 
 def reconcile_activity(records, presence):
@@ -98,7 +59,8 @@ def reconcile_activity(records, presence):
             (str(record["xuid"]), record["started_at"], record["ended_at"])
         )
     for record in presence:
-        xuids = [str(xuid) for xuid in json.loads(record["online_xuids"])]
+        roster = json.loads(record["online_xuids"])
+        xuids = [str(xuid) for xuid in roster] if isinstance(roster, list) else None
         samples[record["connection_id"]].append((record["observed_at"], xuids))
     combined = ActivityRows()
     for connection in intervals.keys() | samples.keys():
@@ -123,7 +85,8 @@ async def get_activity(repo, guild, zone, season, selected, start=None, end=None
     records, samples = await asyncio.gather(repo.sessions(**args, zone=zone), repo.presence(**args))
     activity = await asyncio.to_thread(reconcile_activity, records, samples)
     xuids = sorted({row[0] for row in activity})
-    names = {}
+    cached = await repo.cached_player_names(selected["id"] if selected else None)
+    names = {xuid: cached[xuid] for xuid in xuids if xuid in cached}
     for offset in range(0, len(xuids), 500):
         linked = await repo.player_names(xuids[offset:offset + 500])
         for xuid, record in linked.items():
@@ -186,15 +149,31 @@ class LeaderboardPages(discord.ui.View):
         embed.set_footer(text=f"Page {self.page + 1} of {self.last + 1} · Stored activity")
         return embed
 
+    async def image(self):
+        image = await asyncio.to_thread(
+            render_page, (self.rankings, self.names, None), self.page, label=self.title,
+        )
+        return discord.File(io.BytesIO(image), "leaderboard.png")
+
+    async def show_page(self, interaction):
+        await interaction.response.defer()
+        embed = self.embed()
+        embed.set_image(url="attachment://leaderboard.png")
+        file = await self.image()
+        try:
+            await interaction.edit_original_response(embed=embed, attachments=[file], view=self)
+        finally:
+            file.close()
+
     @discord.ui.button(label="Previous")
     async def previous(self, interaction, button):
         self.page = max(0, self.page - 1)
-        await interaction.response.edit_message(embed=self.embed(), view=self)
+        await self.show_page(interaction)
 
     @discord.ui.button(label="Next")
     async def next(self, interaction, button):
         self.page = min(self.last, self.page + 1)
-        await interaction.response.edit_message(embed=self.embed(), view=self)
+        await self.show_page(interaction)
 
 
     @discord.ui.button(label="My statistics", row=1)
@@ -341,8 +320,14 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
         if selected:
             label = f'{selected["label"]} · {label}'
         view = LeaderboardPages(interaction, rankings, names, f"Minecraft playtime · {label}"[:256])
-        await interaction.edit_original_response(embed=view.embed(), view=view,
-                                                 allowed_mentions=discord.AllowedMentions.none())
+        embed = view.embed()
+        embed.set_image(url="attachment://leaderboard.png")
+        file = await view.image()
+        try:
+            await interaction.edit_original_response(embed=embed, view=view, attachments=[file],
+                                                     allowed_mentions=discord.AllowedMentions.none())
+        finally:
+            file.close()
 
     async def stored_status(self, interaction, connection, *, show_players):
         await interaction.response.defer(ephemeral=True)
@@ -367,13 +352,20 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
             embed.description = f"Last stored observation {discord.utils.format_dt(last, 'R')}. Players observed online **{len(xuids)}**."
             if show_players and xuids:
                 linked = await repo.player_names(xuids)
+                cached = await repo.cached_player_names(selected["id"])
                 names = []
                 for xuid in xuids:
                     row = linked.get(xuid, {})
                     member = interaction.guild.get_member(row.get("discord_id"))
-                    name = member.display_name if member else row.get("gamertag") or fallback(xuid)
+                    name = member.display_name if member else row.get("gamertag") or cached.get(xuid) or fallback(xuid)
                     names.append(discord.utils.escape_markdown(name))
                 embed.add_field(name="Observed players", value="\n".join(sorted(names, key=str.casefold))[:1024], inline=False)
+        if snapshot and snapshot.get("outcome") not in (None, "success"):
+            embed.add_field(name="Latest observation", value=snapshot["outcome"].replace("_", " ").title())
+        if snapshot and snapshot.get("observed_at"):
+            age = datetime.now(UTC) - snapshot["observed_at"].replace(tzinfo=UTC)
+            if age > timedelta(seconds=45):
+                embed.add_field(name="Freshness", value="Stored roster is stale.")
         embed.set_footer(text=f'Realm connection state · {selected["state"]}')
         await interaction.edit_original_response(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 

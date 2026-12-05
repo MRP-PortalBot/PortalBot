@@ -87,10 +87,10 @@ class BotAvatarModal(discord.ui.Modal, title="Upload a bot avatar"):
 
 
 class CoreGuildConfigPanel(discord.ui.View):
-    sections = SECTIONS
+    sections = tuple(section for section in SECTIONS if section != "Integrations")
 
     def __init__(self, interaction, repository, config, preferences, section, wizard, *,
-                 field=None, feature="", edit_message=None, current=None):
+                 field=None, feature="", edit_message=None, current=None, edit_guard=None, scope=None):
         super().__init__(timeout=300)
         self.guild = interaction.guild
         self.actor_id = interaction.user.id
@@ -102,6 +102,8 @@ class CoreGuildConfigPanel(discord.ui.View):
         self.field = field
         self.feature = feature
         self.value = current
+        self.edit_guard = edit_guard
+        self.scope = scope
         self.channel = BETA_TEST_CHANNELS[config.guild_id]
         self.edit_message = edit_message or interaction.edit_original_response
         available = {key: label for key, label in MODULES.items() if config.is_mrp or key not in MRP_MODULES}
@@ -117,7 +119,10 @@ class CoreGuildConfigPanel(discord.ui.View):
             "Roles": ROLES,
             "Community Profiles": CARD_OPTIONS,
         }.get(section, {})
-        self.add_item(PanelSelect(self, [(s, s) for s in self.sections], "Configuration section",
+        if scope and section in scope and scope[section] is not None:
+            self.fields = {key: label for key, label in self.fields.items() if key in scope[section]}
+        sections = tuple(name for name in self.sections if not scope or name in scope)
+        self.add_item(PanelSelect(self, [(s, s) for s in sections], "Configuration section",
                                   self.navigate, selected=section))
         if self.fields:
             self.add_item(PanelSelect(self, self.fields.items(), "Select a setting", self.select_field,
@@ -151,8 +156,7 @@ class CoreGuildConfigPanel(discord.ui.View):
             elif field == "roles":
                 self.add_item(RolePicker(self))
         if config.setup_step < 6:
-            label = ("Finish setup" if config.setup_step == 5 else "Continue setup") if wizard else "Resume setup"
-            self.add_item(PanelButton(label, self.advance if wizard else self.resume, style=discord.ButtonStyle.primary))
+            self.add_item(PanelButton("Open Guild Setup", self.resume, style=discord.ButtonStyle.primary))
 
     def current(self):
         if self.value is not None:
@@ -240,7 +244,8 @@ class CoreGuildConfigPanel(discord.ui.View):
             )
         panel = CoreGuildConfigPanel(interaction, self.repo, config, prefs, section,
                                      self.wizard if wizard is None else wizard, field=field,
-                                     feature=feature, edit_message=self.edit_message, current=current)
+                                     feature=feature, edit_message=self.edit_message, current=current,
+                                     edit_guard=self.edit_guard, scope=self.scope)
         await interaction.edit_original_response(content=status, embed=panel.embed(), view=panel)
 
     async def navigate(self, interaction, section):
@@ -256,7 +261,8 @@ class CoreGuildConfigPanel(discord.ui.View):
             return
         current = await self.load_value(self.section, field, self.feature, self.prefs)
         panel = CoreGuildConfigPanel(interaction, self.repo, self.config, self.prefs, self.section, self.wizard,
-                                    field=field, feature=self.feature, edit_message=self.edit_message, current=current)
+                                    field=field, feature=self.feature, edit_message=self.edit_message, current=current,
+                                    edit_guard=self.edit_guard, scope=self.scope)
         editable = panel.current()
         if field in {"color", "accent"} and editable is not None:
             editable = f"#{editable:06X}"
@@ -279,7 +285,7 @@ class CoreGuildConfigPanel(discord.ui.View):
             if category == "permissions":
                 roles = json.loads(value)
                 self.validate_roles(roles)
-                changed = await self.repo.set_role_grants(self.config.guild_id, self.actor_id, field, roles)
+                changed = await self.repo.set_role_grants(self.config.guild_id, self.actor_id, field, roles, guard=self.edit_guard)
             else:
                 if category == "roles" and value is not None:
                     self.validate_roles([value])
@@ -289,7 +295,7 @@ class CoreGuildConfigPanel(discord.ui.View):
                         not valid_channel(self.guild, field, channel) for channel in json.loads(value)):
                     raise ValueError("Choose text channels belonging to this guild.")
                 changed = await self.repo.set_setting(
-                    self.config.guild_id, self.actor_id, category, field, value, feature=self.feature,
+                    self.config.guild_id, self.actor_id, category, field, value, feature=self.feature, guard=self.edit_guard,
                 )
         except (PermissionError, ValueError) as error:
             if interaction.response.is_done():
@@ -359,7 +365,21 @@ class CoreGuildConfigPanel(discord.ui.View):
                 raise ValueError("Choose eligible, assignable roles from this guild.")
 
     async def toggle(self, interaction):
-        await self.save(interaction, self.field not in self.config.enabled_modules)
+        from utils.minecraft.admin import ConfirmOperation
+
+        enabled = self.field not in self.config.enabled_modules
+
+        async def apply(confirmed):
+            current = await self.repo.guild(self.config.guild_id)
+            if (self.field in current.enabled_modules) == enabled:
+                raise ValueError("Module availability changed. Reopen the settings.")
+            await self.save(confirmed, enabled)
+
+        action = "Enable" if enabled else "Disable"
+        await interaction.response.send_message(
+            f"{action} {MODULES.get(self.field, self.field)}? Existing settings and history are retained.",
+            view=ConfirmOperation(interaction, apply), ephemeral=True,
+        )
 
     async def assign(self, interaction):
         if not valid_channel(interaction.guild, self.field, self.channel):
@@ -374,7 +394,9 @@ class CoreGuildConfigPanel(discord.ui.View):
         await self.save(interaction, self.config.setup_step + 1, category="setup", field="setup_step")
 
     async def resume(self, interaction):
-        await self.redraw(interaction, WIZARD[self.config.setup_step], wizard=True)
+        from .configuration_wizard import open_wizard
+
+        await open_wizard(interaction, "guild")
 
     async def preview(self, interaction):
         from utils.profile.__profile_commands import show_display_card

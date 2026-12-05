@@ -4,6 +4,7 @@ import asyncio
 from datetime import datetime, timedelta
 from hashlib import sha256
 import io
+import json
 import logging
 import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -15,10 +16,15 @@ from utils.database.core_minecraft import CoreMinecraft
 from .bedrock.errors import RealmsError
 from .daily_timeline import UTC, aggregate, duration, fallback, render, window
 from .activity_credit import credited_totals
+from .leaderboard_image import render_page
 from .stories_feed import artwork_file, event_reference, render_feed
 
 
 log = logging.getLogger(__name__)
+
+
+def signature_for(*parts):
+    return sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
 
 
 class PanelControls(discord.ui.View):
@@ -37,6 +43,27 @@ class PanelControls(discord.ui.View):
         )
 
 
+class LeaderboardBrowse(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Browse", custom_id="portalbot:minecraft:leaderboard:browse:v1")
+    async def browse(self, interaction, button):
+        if (BETA_MINECRAFT_CHANNELS.get(interaction.guild_id) != interaction.channel_id
+                or not await interaction.client.core_module_enabled(interaction.guild_id, "minecraft")):
+            await interaction.response.send_message("Minecraft is unavailable here.", ephemeral=True)
+            return
+        repo = CoreMinecraft(interaction.client.core_database, interaction.guild_id)
+        publication = await repo.leaderboard_for_message(interaction.message.id)
+        if publication is None:
+            await interaction.response.send_message("This leaderboard is no longer active.", ephemeral=True)
+            return
+        guild = discord.Object(id=interaction.guild_id)
+        group = interaction.client.tree.get_command("minecraft", guild=guild)
+        connection = str(publication["connection_id"]) if publication["connection_id"] else None
+        await group.leaderboard.callback(group, interaction, publication["scope"], None, connection)
+
+
 class MinecraftPublications:
     def __init__(self, runtime):
         self.runtime = runtime
@@ -52,8 +79,6 @@ class MinecraftPublications:
                 try:
                     if not await self.bot.core_module_enabled(guild_id, "minecraft"):
                         continue
-                    if self.runtime.enabled:
-                        await self.runtime.collect(guild_id)
                     await self.update(guild_id)
                 except Exception as error:
                     log.warning("Minecraft cycle skipped in authorized guild (%s)", type(error).__name__)
@@ -70,11 +95,14 @@ class MinecraftPublications:
             raise ValueError("Bot cannot publish to the approved Beta channel")
         return channel
 
-    async def deliver(self, repo, channel, kind, key, connection, *, embed=None, file=None, day=None, view=None, mention=None):
+    async def deliver(self, repo, channel, kind, key, connection, *, embed=None, file=None, day=None, view=None, mention=None, signature=None):
         if channel.id != BETA_MINECRAFT_CHANNELS[repo.guild_id] or channel.guild.id != repo.guild_id:
             raise ValueError("Publication destination is outside the Beta policy")
+        signature = signature or signature_for(embed.to_dict() if embed else None)
+        if await repo.publication_signature(kind, key) == signature:
+            return
         created, message_id = await repo.reserve_publication(kind, key, connection, day)
-        if message_id and kind != "story":
+        if message_id:
             await channel.get_partial_message(message_id).edit(
                 embed=embed, attachments=[file] if file else [], view=view, allowed_mentions=discord.AllowedMentions.none(),
             )
@@ -85,6 +113,8 @@ class MinecraftPublications:
             message = await channel.send(content=mention.mention if mention else None, embed=embed, view=view,
                                          allowed_mentions=allowed, **options)
             await repo.finish_publication(kind, key, message.id)
+        if created or message_id:
+            await repo.record_publication_signature(kind, key, signature)
 
     async def update(self, guild_id, *, force=False):
         from .commands import get_activity
@@ -121,15 +151,15 @@ class MinecraftPublications:
                         snapshot = await repo.status(identifier)
                         description = "No stored observation."
                         if snapshot and snapshot["observed_at"]:
-                            import json
                             when = snapshot["observed_at"].replace(tzinfo=UTC)
                             xuids = json.loads(snapshot["online_xuids"])
                             linked = await repo.player_names(xuids)
+                            cached = await repo.cached_player_names(identifier)
                             names = []
                             for xuid in map(str, xuids):
                                 player = linked.get(xuid, {})
                                 member = channel.guild.get_member(player.get("discord_id"))
-                                names.append(discord.utils.escape_markdown(member.display_name if member else player.get("gamertag") or fallback(xuid)))
+                                names.append(discord.utils.escape_markdown(member.display_name if member else player.get("gamertag") or cached.get(xuid) or fallback(xuid)))
                             roster = "\n".join(names)[:3000]
                             description = f"Last observed {discord.utils.format_dt(when, 'R')} · {len(xuids)} online"
                             if roster:
@@ -154,6 +184,10 @@ class MinecraftPublications:
                                     del groups.credits[xuid]
                             if len(groups) > 100:
                                 continue
+                            report_key = f"{key}:{day}"
+                            digest = signature_for(groups, groups.credits, names, title, settings, day, str(zone), season)
+                            if not force and await repo.publication_signature(kind, report_key) == digest:
+                                continue
                             image = await asyncio.to_thread(render, day, groups, names, zone=zone,
                                                             community_title=title, background=settings.get("background", "#101a25"),
                                                             accent=settings.get("accent", "#f6b46d"),
@@ -161,7 +195,8 @@ class MinecraftPublications:
                                                             subtitle=season["name"] if season and settings.get("season_name", True) else "")
                             file = discord.File(io.BytesIO(image), "timeline.png")
                             try:
-                                await self.deliver(repo, channel, kind, f"{key}:{day}", identifier, file=file, day=day)
+                                await self.deliver(repo, channel, kind, report_key, identifier, file=file, day=day,
+                                                   signature=digest)
                             finally:
                                 file.close()
                     elif kind == "leaderboard":
@@ -182,7 +217,21 @@ class MinecraftPublications:
                         subtitle = selected_season["name"] if selected_season else "Stored playtime"
                         embed = discord.Embed(title=f"{title} · {subtitle}"[:256],
                                               description="\n".join(lines) or "No qualifying stored activity.")
-                        await self.deliver(repo, channel, kind, key, identifier, embed=embed, view=PanelControls())
+                        entries = [(xuid, totals[xuid]) for xuid in ranking]
+                        digest = signature_for(entries, names, embed.to_dict())
+                        if await repo.publication_signature(kind, key) == digest:
+                            continue
+                        image = await asyncio.to_thread(
+                            render_page, (entries, names, None),
+                            0, label=embed.title, zone=zone,
+                        )
+                        embed.set_image(url="attachment://leaderboard.png")
+                        file = discord.File(io.BytesIO(image), "leaderboard.png")
+                        try:
+                            await self.deliver(repo, channel, kind, key, identifier, embed=embed,
+                                               file=file, view=LeaderboardBrowse(), signature=digest)
+                        finally:
+                            file.close()
                 except (discord.HTTPException, RealmsError, ValueError, TimeoutError) as error:
                     log.warning("Minecraft %s publication skipped (%s)", kind, type(error).__name__)
                 if tick:

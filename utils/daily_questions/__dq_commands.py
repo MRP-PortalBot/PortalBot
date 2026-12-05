@@ -45,10 +45,12 @@ class DailyQuestionCommands(commands.GroupCog, name="questions"):
                         (role.id for role in actor.roles if not role.managed and not role.is_default()))):
                 await interaction.response.send_message("Daily question staff access is required.", ephemeral=True)
                 return
+            from .core_configuration import QuestionTools
+
             route = await repo.outbound_channel(interaction.guild_id, "daily_questions.post")
             await interaction.response.send_message(
-                f"Scheduled questions use <#{route}>." if route else "Assign the approved test channel in /configure guild to post daily questions.",
-                ephemeral=True,
+                f"Scheduled questions use <#{route}>." if route else "Assign the approved test channel in /configure questions setup.",
+                view=QuestionTools(interaction), ephemeral=True,
             )
             return
         if not (feature_staff(interaction.guild, interaction.user, "daily_questions")

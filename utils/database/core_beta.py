@@ -7,6 +7,8 @@ from queue import LifoQueue
 import pymysql
 from pymysql.cursors import DictCursor
 
+from migrations import phase5_progress
+
 
 CORE_HOST = "8adce65d.db.apollopanel.com"
 CORE_PORT = 5434
@@ -162,27 +164,64 @@ class CoreBetaDatabase:
         return await loop.run_in_executor(self._workers, lambda: self._run(operation, write=write))
 
     async def start(self):
-        await self._submit(self._validate_schema, startup=True)
+        await self._submit(self._migrate_and_validate, write=True, startup=True)
         self._validated = True
 
-    def _validate_schema(self, connection):
-        version = rows(connection, "SELECT version, LOWER(HEX(artifact_sha256)) AS sha FROM schema_versions")
-        if tuple(version) != ({"version": SCHEMA_VERSION, "sha": SCHEMA_SHA256},):
-            raise CoreDatabaseError("Unsupported Core Beta schema version or checksum")
+    def _migrate_and_validate(self, connection):
+        lock = rows(connection, "SELECT GET_LOCK('portalbot_core_beta_phase5_schema', 10) AS acquired")[0]
+        if lock["acquired"] != 1:
+            raise CoreDatabaseError("Core Beta schema migration is busy")
+        try:
+            version = rows(connection, "SELECT version, LOWER(HEX(artifact_sha256)) AS sha FROM schema_versions ORDER BY version")
+            baseline = {"version": SCHEMA_VERSION, "sha": SCHEMA_SHA256}
+            upgraded = {"version": 2, "sha": phase5_progress.DIGEST}
+            if tuple(version) not in ((baseline,), (baseline, upgraded)):
+                raise CoreDatabaseError("Unsupported Core Beta schema version or checksum")
+            version = list(version)
+            existing = rows(connection, """SELECT 1 FROM information_schema.TABLES
+                WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='configuration_progress'""")
+            if version == [baseline] and not existing:
+                self._validate_schema(connection, progress=False)
+                rows(connection, phase5_progress.DDL)
+            if version == [baseline]:
+                rows(connection, phase5_progress.LEVEL_DDL)
+            self._validate_schema(connection, progress=True)
+            key = rows(connection, """SELECT COLUMN_NAME AS name FROM information_schema.KEY_COLUMN_USAGE
+                WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='configuration_progress'
+                  AND CONSTRAINT_NAME='PRIMARY' ORDER BY ORDINAL_POSITION""")
+            foreign = rows(connection, """SELECT COLUMN_NAME AS name,REFERENCED_TABLE_NAME AS target,
+                REFERENCED_COLUMN_NAME AS target_column FROM information_schema.KEY_COLUMN_USAGE
+                WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='configuration_progress' AND REFERENCED_TABLE_SCHEMA=DATABASE()""")
+            if ([part["name"] for part in key] != ["guild_id", "module", "entity_id"]
+                    or list(foreign) != [{"name": "guild_id", "target": "guilds", "target_column": "guild_id"}]):
+                raise CoreDatabaseError("Unexpected configuration progress keys")
+            if version == [baseline]:
+                rows(connection, "INSERT INTO schema_versions(version,artifact_sha256) VALUES(2,UNHEX(%s))",
+                     (phase5_progress.DIGEST,))
+                connection.commit()
+        finally:
+            rows(connection, "SELECT RELEASE_LOCK('portalbot_core_beta_phase5_schema')")
+
+    def _validate_schema(self, connection, *, progress):
         tables = rows(connection, """SELECT TABLE_NAME AS name,TABLE_TYPE AS kind,ENGINE AS engine,
             TABLE_COLLATION AS collation FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()""")
         fks = rows(connection, """SELECT COUNT(*) AS total FROM information_schema.REFERENTIAL_CONSTRAINTS
             WHERE CONSTRAINT_SCHEMA=DATABASE() AND UNIQUE_CONSTRAINT_SCHEMA=DATABASE()""")[0]
-        if ({item["name"] for item in tables} != APPROVED_TABLES
+        approved = APPROVED_TABLES | ({phase5_progress.TABLE} if progress else set())
+        if ({item["name"] for item in tables} != approved
                 or any((item["kind"], item["engine"], item["collation"]) !=
                        ("BASE TABLE", "InnoDB", "utf8mb4_unicode_ci") for item in tables)
-                or fks["total"] != FOREIGN_KEY_COUNT):
+                or fks["total"] != FOREIGN_KEY_COUNT + progress):
             raise CoreDatabaseError("Core Beta table or foreign-key inventory differs from the approved schema")
         columns = rows(connection, """SELECT TABLE_NAME AS name, COLUMN_NAME AS column_name
             FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()""")
         present = {}
         for item in columns:
             present.setdefault(item["name"], set()).add(item["column_name"])
+        if progress and "earning_policy" not in present.get("level_settings", set()):
+            raise CoreDatabaseError("Phase 5 leveling policy column is missing")
+        if progress and present.get(phase5_progress.TABLE) != phase5_progress.COLUMNS:
+            raise CoreDatabaseError("Unexpected configuration progress columns")
         if any(not required <= present.get(name, set()) for name, required in REQUIRED_COLUMNS.items()):
             raise CoreDatabaseError("Core Beta runtime columns are missing")
 

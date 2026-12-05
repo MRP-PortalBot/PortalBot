@@ -28,12 +28,20 @@ class LevelSystemListener(commands.Cog):
         if core:
             if not isinstance(message.author, discord.Member) or message.author.bot or message.guild.id not in BETA_TEST_CHANNELS:
                 return
-            new_level = await CoreLevels(core).award_message_xp(
+            repository = CoreLevels(core)
+            new_level = await repository.award_message_xp(
                 message.guild.id, message.author.id, message.channel.id,
-                message.author.display_name, message.author.nick,
+                message.author.display_name, message.author.nick, (role.id for role in message.author.roles),
             )
-            if new_level is not None and message.channel.id == BETA_TEST_CHANNELS[message.guild.id]:
-                await message.channel.send(
+            if new_level is not None:
+                settings = await repository.earning_options(message.guild.id)
+                destination = settings.get("announcement_channel", message.channel.id)
+                if not settings["announce"] or destination != BETA_TEST_CHANNELS[message.guild.id]:
+                    return
+                channel = message.guild.get_channel(destination)
+                if not isinstance(channel, discord.TextChannel):
+                    return
+                await channel.send(
                     f"🎉 {message.author.mention} reached **Level {new_level}**!",
                     allowed_mentions=discord.AllowedMentions.none(),
                 )

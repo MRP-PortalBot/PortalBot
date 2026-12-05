@@ -4,22 +4,26 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 import asyncio
 from dataclasses import replace
+import logging
 import os
+from time import monotonic
 import re
 from uuid import uuid4
 
 from utils.database.core_configuration import BETA_MINECRAFT_CHANNELS, CoreConfiguration
 from utils.database.core_minecraft import CoreMinecraft
 
-from .bedrock.client import RealmsClient
 from .bedrock.configuration import Principal, RealmsConfig
-from .bedrock.errors import AccessDenied, Disabled, RealmsError
+from .bedrock.errors import AccessDenied, Disabled, HTTPFailure, RealmsError
 from .bedrock.models import Secret
 from .bedrock.service import RealmsService
 from .bedrock.transport import AiohttpTransport
 from .bedrock.token_store import (
     APOLLO_PRIVATE_DIRECTORY, CHECKOUT_ROOT, EncryptedTokenStore, private_permissions, reject_links,
 )
+
+
+log = logging.getLogger(__name__)
 
 
 ACCOUNT = re.compile(r"[0-9a-f]{32}")
@@ -33,22 +37,39 @@ class MinecraftRuntime:
         self.version = os.getenv("PORTALBOT_BETA_BEDROCK_VERSION", "1.26.61")
         self.directory = CHECKOUT_ROOT / APOLLO_PRIVATE_DIRECTORY
         self.locks = defaultdict(asyncio.Lock)
-        self.collection_lock = asyncio.Lock()
+        self.collection_locks = defaultdict(asyncio.Lock)
+        self.next_poll = {}
+        self.failures = {}
+        self.sampling_services = {}
+        self.collector = None
         from .publications import MinecraftPublications
 
         self.publications = MinecraftPublications(self)
         self.task = None
 
     def start(self):
-        from .publications import PanelControls
+        from .publications import LeaderboardBrowse, PanelControls
 
         self.bot.add_view(PanelControls())
+        self.bot.add_view(LeaderboardBrowse())
         self.task = asyncio.create_task(self.publications.run())
+        self.collector = asyncio.create_task(self.sample())
 
     async def close(self):
-        if self.task:
-            self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
+        tasks = [task for task in (self.task, self.collector) if task]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for key in tuple(self.sampling_services):
+            await self.close_sampling_service(key)
+
+    async def close_sampling_service(self, key):
+        entry = self.sampling_services.pop(key, None)
+        if entry:
+            transport, service, _ = entry
+            await service.close()
+            await transport.__aexit__(None, None, None)
 
     @property
     def enabled(self):
@@ -82,6 +103,8 @@ class MinecraftRuntime:
         binding = {"environment": "portalbot-beta", "application": str(self.bot.application_id),
                    "guild": guild_id, "account": ref, "client": BETA_CLIENT_ID}
         async with self.locks[guild_id, ref]:
+            # Other operations may rotate or revoke credentials. Drop cached authorization first.
+            await self.close_sampling_service((guild_id, ref))
             with EncryptedTokenStore(directory, binding, {"beta": Secret(self.key)}, "beta") as store:
                 saved = store.load()
                 if saved:
@@ -134,36 +157,103 @@ class MinecraftRuntime:
             # Remove the refresh secret after its connections are stopped.
             service.store.path.unlink(missing_ok=True)
 
+    async def sample(self):
+        await self.bot.wait_until_ready()
+        while not self.bot.is_closed():
+            began = monotonic()
+            if self.enabled:
+                results = await asyncio.gather(
+                    *(self.collect(guild_id) for guild_id in BETA_MINECRAFT_CHANNELS),
+                    return_exceptions=True,
+                )
+                for result in results:
+                    if isinstance(result, Exception) and not isinstance(result, Disabled):
+                        log.warning("Minecraft sampling failed (%s)", type(result).__name__)
+            await asyncio.sleep(max(1, 15 - (monotonic() - began)))
+
     async def collect(self, guild_id, connection_id=None):
         if not self.enabled:
             raise Disabled()
         repo = CoreMinecraft(self.bot.core_database, guild_id)
-        async with self.collection_lock:
-            config = await CoreConfiguration(repo.database).guild(guild_id)
-            if not config or not config.module_enabled("minecraft"):
-                raise Disabled()
-            by_account = defaultdict(list)
-            for row in await repo.authorized_connections(connection_id):
-                by_account[row["account_ref"]].append(row)
-            updated = 0
-            for ref, connections in by_account.items():
-                try:
-                    # The live endpoint returns all accessible Realms in one request per account.
-                    async with self.account(guild_id, self.bot.application_id, ref) as (service, principal, _):
-                        client: RealmsClient = service.client(principal)
-                        snapshot = await client.activities()
-                        batches = {activity.realm_id: activity.players for activity in snapshot.data}
-                        for row in connections:
-                            players = batches.get(str(row["realm_id"]))
-                            if players is None:
-                                await repo.collection_result(row, "unobserved")
-                                continue
-                            await repo.collection_result(row, "success", snapshot.observed_at, players)
-                            updated += 1
-                except RealmsError as error:
-                    for row in connections:
-                        await repo.collection_result(row, error.category)
-            return updated
+        config = await CoreConfiguration(repo.database).guild(guild_id)
+        if not config or not config.module_enabled("minecraft"):
+            raise Disabled()
+        rows = await repo.authorized_connections()
+        refs = {row["account_ref"] for row in rows if connection_id in (None, row["id"])}
+        batches = defaultdict(list)
+        for row in rows:
+            if row["account_ref"] in refs:
+                batches[row["account_ref"]].append(row)
+        results = await asyncio.gather(
+            *(self.collect_account(repo, ref, connections) for ref, connections in batches.items()),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, Exception):
+                log.warning("Minecraft account sampling failed (%s)", type(result).__name__)
+        return sum(result for result in results if isinstance(result, int))
+
+    async def live_snapshot(self, guild_id, ref):
+        if not isinstance(ref, str) or not ACCOUNT.fullmatch(ref):
+            raise AccessDenied()
+        key = (guild_id, ref)
+        async with self.locks[key]:
+            cached = self.sampling_services.get(key)
+            if cached:
+                _, service, principal = cached
+                with service.store:
+                    return await service.client(principal).activities()
+
+            directory = self.guild_directory(guild_id) / ref
+            if not (directory / "account.realms.enc").is_file():
+                raise AccessDenied()
+            binding = {"environment": "portalbot-beta", "application": str(self.bot.application_id),
+                       "guild": guild_id, "account": ref, "client": BETA_CLIENT_ID}
+            with EncryptedTokenStore(directory, binding, {"beta": Secret(self.key)}, "beta") as store:
+                saved = store.load()
+                if not saved or saved.revoked:
+                    raise AccessDenied()
+                actor = self.bot.application_id
+                config = RealmsConfig(enabled=True, client_id=BETA_CLIENT_ID, auth_owner_ids=(actor,),
+                                      guild_id=guild_id, account_ref=ref, client_version=self.version,
+                                      expected_gamertag=saved.identity.gamertag)
+                principal = Principal(actor, guild_id)
+                transport = AiohttpTransport()
+                await transport.__aenter__()
+                service = RealmsService(config, transport, store)
+                self.sampling_services[key] = (transport, service, principal)
+                return await service.client(principal).activities()
+
+    async def collect_account(self, repo, ref, connections):
+        key = (repo.guild_id, ref)
+        async with self.collection_locks[key]:
+            if monotonic() < self.next_poll.get(key, 0):
+                return 0
+            self.next_poll[key] = monotonic() + 15
+            try:
+                snapshot = await self.live_snapshot(repo.guild_id, ref)
+            except RealmsError as error:
+                failures = self.failures.get(key, 0) + 1
+                self.failures[key] = failures
+                delay = min(900, 15 * 2 ** min(failures, 6))
+                if isinstance(error, HTTPFailure) and error.retry_after is not None:
+                    delay = max(delay, error.retry_after)
+                self.next_poll[key] = monotonic() + delay
+                for row in connections:
+                    await repo.collection_result(row, error.category)
+                return 0
+
+            self.failures.pop(key, None)
+            batches = {activity.realm_id: activity.players for activity in snapshot.data}
+            count = 0
+            for row in connections:
+                players = batches.get(str(row["realm_id"]))
+                if players is None:
+                    await repo.collection_result(row, "unobserved")
+                else:
+                    await repo.collection_result(row, "success", snapshot.observed_at, players)
+                    count += all(type(player.online) is bool for player in players)
+            return count
 
     async def connect(self, guild_id, actor, ref, selected):
         repo = CoreMinecraft(self.bot.core_database, guild_id)

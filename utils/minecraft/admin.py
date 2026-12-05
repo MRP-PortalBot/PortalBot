@@ -53,70 +53,191 @@ class MinecraftAdminView(ScopedAdminView):
         self.runtime = interaction.client.minecraft_runtime
         self.repo = CoreMinecraft(interaction.client.core_database, self.guild_id)
 
-    @discord.ui.button(label="Accounts")
+    @discord.ui.button(label="Manage accounts")
     async def list_accounts(self, interaction, button):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             accounts = await self.runtime.accounts(self.guild_id)
         except RealmsError as error:
-            await interaction.followup.send(f"Account storage is unavailable ({error}).", ephemeral=True)
+            await interaction.edit_original_response(content=f"Account storage is unavailable ({error}).")
             return
-        lines = [f"`{ref}` · {discord.utils.escape_markdown(tag)}" for ref, tag, revoked in accounts if not revoked]
-        await interaction.followup.send("\n".join(lines)[:1900] or "No authorized accounts.", ephemeral=True,
-                                        allowed_mentions=discord.AllowedMentions.none())
+        entries = [(tag, (ref, tag)) for ref, tag, revoked in accounts if not revoked]
+        if not entries:
+            await interaction.edit_original_response(content="No authorized accounts. Use Add account.")
+            return
+        view = AccountPicker(interaction, self, entries)
+        await interaction.edit_original_response(content="Manage authorized Realm service accounts.", view=view)
 
-    @discord.ui.button(label="Authorize account")
+    @discord.ui.button(label="Add account")
     async def authorize(self, interaction, button):
         await interaction.response.send_modal(AdminForm(self, "Microsoft authorization", [
-            ("Expected Xbox gamertag", True, None), ("Account reference for reauthorization", False, None),
+            ("Expected Xbox gamertag", True, None),
         ], self.authorize_account))
 
-    async def authorize_account(self, interaction, gamertag, ref):
+    async def authorize_account(self, interaction, gamertag, ref=""):
         async def announce(challenge):
             await interaction.edit_original_response(content=(
                 f"Open {challenge.verification_uri} yourself, sign in to the expected account, "
                 f"and enter `{challenge.user_code.value}`. Keep this device code private."
-            ))
+            ), view=None)
 
         try:
-            name, ref = await self.runtime.authorize(interaction, gamertag, ref, announce)
-        except RealmsError:
-            await interaction.edit_original_response(content="Authorization failed or expired. Open a new authorization form.")
-            return
-        await interaction.edit_original_response(content=f"Authorized {discord.utils.escape_markdown(name)}. Account reference `{ref}`.",
-                                                 allowed_mentions=discord.AllowedMentions.none())
+            _, ref = await self.runtime.authorize(interaction, gamertag, ref, announce)
+            await self.discover(interaction, ref, authorized=True)
+        except RealmsError as error:
+            await interaction.edit_original_response(content=f"Account or Realm discovery unavailable ({error}).", view=None)
 
     @discord.ui.button(label="Discover Realms")
     async def discovery(self, interaction, button):
-        await interaction.response.send_modal(AdminForm(self, "Discover Realms", [
-            ("Account reference", True, None),
-        ], self.discover))
-
-    async def discover(self, interaction, ref):
-        realms = await self.runtime.discover(self.guild_id, self.actor, ref)
-        if not realms:
-            await interaction.edit_original_response(content="No accessible Realms.")
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            entries = [(tag, (ref, tag)) for ref, tag, revoked in await self.runtime.accounts(self.guild_id) if not revoked]
+            if len(entries) == 1:
+                await self.discover(interaction, entries[0][1][0])
+                return
+        except RealmsError as error:
+            await interaction.edit_original_response(content=f"Realm discovery unavailable ({error}).")
             return
-        view = RealmDiscoveryView(interaction, self.runtime, self.repo, ref, realms)
-        await interaction.edit_original_response(content="Select an accessible Realm to connect.", view=view)
+        if not entries:
+            await interaction.edit_original_response(content="Add an authorized account first.")
+            return
+        await interaction.edit_original_response(content="Choose an account to discover accessible Realms.",
+                                                 view=AccountPicker(interaction, self, entries))
 
-    @discord.ui.button(label="Disconnect / revoke")
+    async def discover(self, interaction, ref, *, authorized=False):
+        realms = await self.runtime.discover(self.guild_id, self.actor, ref)
+        existing = await self.repo.connections()
+        if not realms:
+            await interaction.edit_original_response(content="No accessible Realms. Historical Realm records were retained.", view=None)
+            return
+        view = RealmDiscoveryView(interaction, self.runtime, self.repo, ref, realms, existing)
+        inaccessible = len({str(row["realm_id"]) for row in existing} - {realm.id for realm in realms})
+        headline = "Account authorized. " if authorized else ""
+        await interaction.edit_original_response(
+            content=f"{headline}Choose a Realm to review. {inaccessible} inaccessible or historical records retained.",
+            view=view,
+        )
+
+    @discord.ui.button(label="Disconnect Realm")
     async def stop(self, interaction, button):
-        await interaction.response.send_modal(AdminForm(self, "Disconnect or revoke", [
-            ("Action (disconnect or revoke)", True, None), ("Connection ID or account reference", True, None),
-            ("Type CONFIRM", True, None),
-        ], self.stop_connection))
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        connections = [(row["label"], row["id"]) for row in await self.repo.connections() if row["state"] == "authorized"]
+        if not connections:
+            await interaction.edit_original_response(content="No authorized connections.")
+            return
+        async def choose(selected, identifier):
+            async def confirm(confirmed):
+                await self.repo.disconnect(self.actor, identifier)
+                await confirmed.response.edit_message(content="Realm disconnected. History was retained.", view=None)
 
-    async def stop_connection(self, interaction, action, identifier, confirmation):
-        if confirmation != "CONFIRM":
-            raise ValueError("Enter CONFIRM to continue")
-        if action == "disconnect":
-            await self.repo.disconnect(self.actor, identifier)
-        elif action == "revoke":
-            await self.runtime.revoke(self.guild_id, self.actor, identifier)
-        else:
-            raise ValueError("Enter disconnect or revoke")
-        await interaction.edit_original_response(content="Stopped. Historical activity and season associations were retained.")
+            await selected.response.edit_message(content="Disconnect this Realm and stop collection?",
+                                                view=ConfirmOperation(selected, confirm))
+
+        await interaction.edit_original_response(content="Choose a Realm to disconnect.",
+                                                 view=PagedSelection(interaction, connections, choose))
+
+    @discord.ui.button(label="Repair a publication", row=3)
+    async def repair_publication(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        records = await self.repo.repair_candidates()
+        if not records:
+            await interaction.edit_original_response(content="No confirmed publications are available to inspect.")
+            return
+
+        async def choose(selected, record):
+            async def repair(confirmed):
+                await confirmed.response.defer()
+                channel = await self.runtime.publications.channel(self.guild_id)
+                try:
+                    await channel.fetch_message(record["message_id"])
+                except discord.NotFound as error:
+                    if error.code != 10008:
+                        raise ValueError("Discord did not confirm that this message is missing.") from None
+                except discord.HTTPException:
+                    raise ValueError("Unable to verify the old message. Nothing changed.") from None
+                else:
+                    raise ValueError("The original message still exists. Nothing changed.")
+                await self.repo.mark_missing_publication(self.actor, record)
+                await confirmed.edit_original_response(
+                    content="Confirmed missing. The configured publication may replace this message on its next eligible run.",
+                    view=None,
+                )
+            await selected.response.edit_message(
+                content="Verify this message is missing and allow its replacement in the existing approved channel?",
+                view=ConfirmOperation(selected, repair),
+            )
+        entries = [(f'{row["kind"]} · {row["message_id"]}', row) for row in records]
+        await interaction.edit_original_response(content="Choose a publication to verify.",
+                                                 view=PagedSelection(interaction, entries, choose))
+
+    @discord.ui.button(label="Realm diagnostics", row=2)
+    async def diagnostics(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        connections = await self.repo.authorized_connections()
+        if not connections:
+            await interaction.edit_original_response(content="No authorized Realm connections.")
+            return
+
+        async def inspect(selected, connection):
+            await selected.response.defer(ephemeral=True, thinking=True)
+            snapshot = await self.repo.status(connection["id"])
+            outcome = snapshot.get("outcome") if snapshot else None
+            result = [f'Stored collection outcome · {outcome or "not observed"}']
+            async with self.runtime.account(
+                self.guild_id, self.actor, connection["account_ref"], realm=str(connection["realm_id"]),
+            ) as (service, principal, _):
+                client = service.client(principal)
+                try:
+                    realm = await client.realm()
+                    result.append(f"Realm service state · {realm.data.state}")
+                except RealmsError:
+                    result.append("Realm service state · unavailable")
+                try:
+                    metrics = await client.metrics()
+                    result.extend(f"{name} · {value}" for name, value in metrics.data.values.items() if value is not None)
+                    if not metrics.data.values:
+                        result.append("Realms Pro metrics · unavailable")
+                except RealmsError:
+                    result.append("Realms Pro metrics · unsupported or unavailable for this account")
+            await selected.edit_original_response(content="\n".join(result), view=None)
+
+        view = PagedSelection(interaction, [(row["label"], row) for row in connections], inspect)
+        await interaction.edit_original_response(content="Choose a Realm for the private health check.", view=view)
+
+    @discord.ui.button(label="Preview activity import", row=2)
+    async def activity_import(self, interaction, button):
+        from datetime import datetime, timezone
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        connections = await self.repo.authorized_connections()
+        if not connections:
+            await interaction.edit_original_response(content="Connect an authorized Realm first.")
+            return
+
+        async def preview(selected, connection):
+            await selected.response.defer(ephemeral=True, thinking=True)
+            async with self.runtime.account(
+                self.guild_id, self.actor, connection["account_ref"], realm=str(connection["realm_id"]),
+            ) as (service, principal, _):
+                snapshot = await service.client(principal).stories()
+            now = datetime.now(timezone.utc)
+            valid = tuple(item for item in snapshot.data if item.status == "observed" and item.xuid
+                          and item.start and item.end and item.start < item.end <= now)
+
+            async def confirm(confirmed):
+                await confirmed.response.defer()
+                count = await self.repo.import_activity(self.actor, connection, valid)
+                await confirmed.edit_original_response(content=f"Imported {count} new timeline intervals.", view=None)
+
+            count = len(snapshot.data) - len(valid)
+            await selected.edit_original_response(
+                content=f"Preview contains {len(valid)} eligible intervals and {count} skipped. "
+                        "Existing records are retained. Timeline-only activity receives half credit.",
+                view=ConfirmOperation(selected, confirm) if valid else None,
+            )
+
+        view = PagedSelection(interaction, [(row["label"], row) for row in connections], preview)
+        await interaction.edit_original_response(content="Choose a Realm to preview historical activity.", view=view)
 
     @discord.ui.button(label="Season")
     async def season(self, interaction, button):
@@ -132,20 +253,39 @@ class MinecraftAdminView(ScopedAdminView):
                                     date.fromisoformat(ends) if ends else None, logo)
         await interaction.edit_original_response(content="Season saved.")
 
-    @discord.ui.button(label="Activate season", row=1)
+    @discord.ui.button(label="Manage seasons", row=1)
     async def activate(self, interaction, button):
-        await interaction.response.send_modal(AdminForm(self, "Activate community season", [
-            ("Season number", True, None), ("Connection IDs (comma separated)", False, None),
-            ("Type ACTIVATE", True, None),
-        ], self.activate_season))
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        seasons = await self.repo.seasons()
+        if not seasons:
+            await interaction.edit_original_response(content="Create a season first.")
+            return
 
-    async def activate_season(self, interaction, number, connections, confirm):
-        if confirm != "ACTIVATE":
-            raise ValueError("Type ACTIVATE to confirm this change")
-        identifiers = [value.strip() for value in connections.split(",") if value.strip()]
-        await self.repo.activate_season(self.actor, int(number), identifiers)
-        await interaction.edit_original_response(content="Active season updated. History was retained.")
+        async def choose(selected, season):
+            await selected.response.edit_message(content=f'Season {season["season_number"]} · {season["status"]}',
+                                                 view=SeasonActions(selected, self.repo, season))
 
+        entries = [(f'Season {row["season_number"]} · {row["name"]} ({row["status"]})', row) for row in seasons]
+        await interaction.edit_original_response(content="Choose a season to manage.",
+                                                 view=PagedSelection(interaction, entries, choose))
+
+    @discord.ui.button(label="Default Realm", row=3)
+    async def default_connection(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        connections = await self.repo.connections()
+        if not connections:
+            await interaction.edit_original_response(content="No Realm connections are available.")
+            return
+
+        async def choose(selected, identifier):
+            await selected.response.defer()
+            await self.repo.set_default(self.actor, identifier)
+            await selected.edit_original_response(content="Default Realm saved.", view=None)
+
+        entries = [(f'{row["label"]} · {"Default" if int(row["is_default"]) else row["state"]}', row["id"])
+                   for row in connections]
+        await interaction.edit_original_response(content="Choose the default Realm.",
+                                                 view=PagedSelection(interaction, entries, choose))
 
     @discord.ui.button(label="Publications", row=1)
     async def publication(self, interaction, button):
@@ -169,7 +309,12 @@ class MinecraftAdminView(ScopedAdminView):
         config = json.loads(options) if options else {}
         if not isinstance(config, dict) or set(config) - set(defaults):
             raise ValueError("Unsupported publication option")
-        settings = defaults | config | {"enabled": enabled == "yes", "title": title}
+        configured = await self.repo.publication_configs()
+        identifier = int(connection) if connection else None
+        existing = next((row["details"] for row in configured if row["kind"] == kind
+                         and row["connection_id"] == identifier), {})
+        baseline = {key: existing[key] for key in defaults if key in existing}
+        settings = defaults | baseline | config | {"enabled": enabled == "yes", "title": title or existing.get("title", "")}
         if settings["scope"] not in {"current", "weekly", "monthly", "lifetime"}:
             raise ValueError("Choose current, weekly, monthly or lifetime")
         if type(settings["minimum"]) is not int or not 0 <= settings["minimum"] <= 525600:
@@ -190,15 +335,45 @@ class MinecraftAdminView(ScopedAdminView):
                 settings["timezone"] and settings["timezone"] not in all_timezones_set):
             raise ValueError("Choose an IANA timezone, such as America/Chicago")
         settings["time"] = time.fromisoformat(settings["time"]).strftime("%H:%M")
-        previous = await self.repo.publication_configs()
-        identifier = int(connection) if connection else None
-        existing = next((row["details"] for row in previous if row["kind"] == kind
-                         and row["connection_id"] == identifier), {})
         settings["baseline"] = existing.get("baseline", datetime.now(timezone.utc).isoformat())
-        await self.repo.publication_config(self.actor, kind, identifier, settings)
+        await self.repo.publication_config(self.actor, kind, identifier, settings, stage=True)
+        await self.review_publication(interaction, kind, identifier, settings)
+
+    async def review_publication(self, interaction, kind, identifier, settings):
         destination = BETA_MINECRAFT_CHANNELS[self.guild_id]
-        await interaction.edit_original_response(content=f"Saved. Beta publication destination is <#{destination}>.",
-                                                 allowed_mentions=discord.AllowedMentions.none())
+
+        async def apply(confirmed):
+            await confirmed.response.defer()
+            if settings["enabled"]:
+                await self.runtime.publications.channel(self.guild_id)
+                if not await self.runtime.bot.core_module_enabled(self.guild_id, "minecraft"):
+                    raise ValueError("Enable the Minecraft module before activating a publication.")
+            await self.repo.publication_config(self.actor, kind, identifier, settings, confirm=True)
+            await confirmed.edit_original_response(content="Publication settings applied.", view=None)
+
+        action = "Activate" if settings["enabled"] else "Pause"
+        await interaction.edit_original_response(
+            content=f"Draft saved. {action} {kind} publication in <#{destination}>? Existing settings stay active until confirmed.",
+            view=ConfirmOperation(interaction, apply), allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @discord.ui.button(label="Review saved publication", row=2)
+    async def draft(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        names = {record["id"]: record["label"] for record in await self.repo.connections()}
+        entries = [(f'{row["kind"]} · {names.get(row["connection_id"], "Community")}', row)
+                   for row in await self.repo.publication_configs() if row["details"].get("pending_configuration")]
+        if not entries:
+            await interaction.edit_original_response(content="No publication drafts.")
+            return
+
+        async def choose(selected, row):
+            await selected.response.defer(ephemeral=True, thinking=True)
+            await self.review_publication(selected, row["kind"], row["connection_id"],
+                                          row["details"]["pending_configuration"])
+
+        await interaction.edit_original_response(content="Choose a draft to review.",
+                                                 view=PagedSelection(interaction, entries, choose))
 
     @discord.ui.button(label="Import Story history", row=1)
     async def import_form(self, interaction, button):
@@ -246,23 +421,52 @@ class MinecraftAdminView(ScopedAdminView):
         await interaction.edit_original_response(content="Realm staff assignment saved.")
 
 
-class RealmDiscoveryView(ScopedAdminView):
-    def __init__(self, interaction, runtime, repo, account, realms):
+class ConfirmOperation(ScopedAdminView):
+    def __init__(self, interaction, callback):
         super().__init__(interaction)
-        self.runtime, self.repo, self.account, self.realms = runtime, repo, account, realms
-        self.page = 0
-        self.select = discord.ui.Select(placeholder="Realm", options=self.options())
+        self.callback = callback
+
+    @discord.ui.button(label="Confirm", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction, button):
+        if self.is_finished():
+            await interaction.response.send_message("This confirmation has expired.", ephemeral=True)
+            return
+        self.stop()
+        try:
+            await self.callback(interaction)
+        except (RealmsError, ValueError) as error:
+            send = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
+            await send(f"Minecraft operation failed ({error}).", ephemeral=True)
+
+
+class PagedSelection(ScopedAdminView):
+    def __init__(self, interaction, entries, callback):
+        super().__init__(interaction)
+        self.entries, self.callback, self.page = entries, callback, 0
+        self.select = discord.ui.Select(placeholder="Select an item", options=self.options(), row=0)
         self.select.callback = self.choose
         self.add_item(self.select)
         self.controls()
 
     def options(self):
-        return [discord.SelectOption(label=realm.name[:100], value=realm.id)
-                for realm in self.realms[self.page * 25:(self.page + 1) * 25]]
+        offset = self.page * 25
+        return [discord.SelectOption(label=label[:100] or "Unnamed", value=str(index))
+                for index, (label, _) in enumerate(self.entries[offset:offset+25], offset)]
 
     def controls(self):
         self.previous.disabled = self.page == 0
-        self.next.disabled = (self.page + 1) * 25 >= len(self.realms)
+        self.next.disabled = (self.page + 1) * 25 >= len(self.entries)
+
+    async def choose(self, interaction):
+        index = int(self.select.values[0])
+        if not 0 <= index < len(self.entries) or index // 25 != self.page:
+            await interaction.response.send_message("Select an item from this page.", ephemeral=True)
+            return
+        try:
+            await self.callback(interaction, self.entries[index][1])
+        except (RealmsError, ValueError) as error:
+            send = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
+            await send(f"Minecraft operation failed ({error}).", ephemeral=True)
 
     @discord.ui.button(label="Previous", row=1)
     async def previous(self, interaction, button):
@@ -273,17 +477,158 @@ class RealmDiscoveryView(ScopedAdminView):
 
     @discord.ui.button(label="Next", row=1)
     async def next(self, interaction, button):
-        self.page = min((len(self.realms) - 1) // 25, self.page + 1)
+        self.page = min((len(self.entries) - 1) // 25, self.page + 1)
         self.select.options = self.options()
         self.controls()
         await interaction.response.edit_message(view=self)
 
-    async def choose(self, interaction):
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        selected = self.select.values[0]
-        try:
-            await self.runtime.connect(self.guild_id, self.actor, self.account, selected)
-        except (ValueError, RealmsError) as error:
-            await interaction.followup.send(f"Connection failed ({error}).", ephemeral=True)
+
+class AccountPicker(PagedSelection):
+    def __init__(self, interaction, admin, entries):
+        self.admin = admin
+        self.selected = entries[0][1] if len(entries) == 1 else None
+        super().__init__(interaction, entries, self.set_account)
+
+    async def set_account(self, interaction, value):
+        self.selected = value
+        await interaction.response.edit_message(content=f"Selected {discord.utils.escape_markdown(value[1])}.",
+                                                view=self, allowed_mentions=discord.AllowedMentions.none())
+
+    async def selection(self, interaction):
+        if self.selected is None:
+            await interaction.response.send_message("Select an account first.", ephemeral=True)
+        return self.selected
+
+    @discord.ui.button(label="Discover Realms", row=2)
+    async def discover(self, interaction, button):
+        value = await self.selection(interaction)
+        if value is not None:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                await self.admin.discover(interaction, value[0])
+            except RealmsError as error:
+                await interaction.edit_original_response(content=f"Discovery unavailable ({error}).")
+
+    @discord.ui.button(label="Reauthorize", row=2)
+    async def reauthorize(self, interaction, button):
+        value = await self.selection(interaction)
+        if value is not None:
+            async def authorize(current, tag):
+                await self.admin.authorize_account(current, tag, value[0])
+
+            await interaction.response.send_modal(AdminForm(self, "Microsoft reauthorization", [
+                ("Expected Xbox gamertag", True, value[1]),
+            ], authorize))
+
+    @discord.ui.button(label="Revoke", style=discord.ButtonStyle.danger, row=2)
+    async def revoke(self, interaction, button):
+        value = await self.selection(interaction)
+        if value is not None:
+            async def confirm(confirmed):
+                await self.admin.runtime.revoke(self.guild_id, self.actor, value[0])
+                await confirmed.response.edit_message(content="Account revoked. History was retained.", view=None)
+
+            await interaction.response.edit_message(
+                content="Revoke this account and stop collection for all its connections?",
+                view=ConfirmOperation(interaction, confirm),
+            )
+
+
+class SeasonActions(ScopedAdminView):
+    def __init__(self, interaction, repo, season):
+        super().__init__(interaction)
+        self.repo, self.season = repo, season
+        self.selected = set()
+        self.page = 0
+        self.connections = None
+
+    async def render_choices(self, interaction):
+        offset = self.page * 25
+        page = self.connections[offset:offset+25]
+        self.clear_items()
+        if page:
+            select = discord.ui.Select(min_values=0, max_values=len(page), options=[
+                discord.SelectOption(label=row["label"][:100], value=str(row["id"]), default=row["id"] in self.selected)
+                for row in page
+            ])
+            async def change(selected):
+                self.selected.difference_update(row["id"] for row in page)
+                self.selected.update(int(value) for value in select.values)
+                await self.render_choices(selected)
+            select.callback = change
+            self.add_item(select)
+        for label, delta in (("Previous", -1), ("Next", 1)):
+            index = self.page + delta
+            button = discord.ui.Button(label=label, row=1, disabled=not 0 <= index <= (len(self.connections)-1)//25)
+            async def change_page(component, destination=index):
+                self.page = destination
+                await self.render_choices(component)
+            button.callback = change_page
+            self.add_item(button)
+        review = discord.ui.Button(label="Review activation", style=discord.ButtonStyle.primary, row=1)
+        review.callback = self.review
+        self.add_item(review)
+        content = f"{len(self.selected)} selected. Existing associations are retained."
+        if interaction.response.is_done():
+            await interaction.edit_original_response(content=content, view=self)
+        else:
+            await interaction.response.edit_message(content=content, view=self)
+
+    @discord.ui.button(label="Select Realms and activate", style=discord.ButtonStyle.primary)
+    async def activate(self, interaction, button):
+        if self.season["status"] == "archived":
+            await interaction.response.send_message("An archived season cannot be activated.", ephemeral=True)
             return
-        await interaction.followup.send("Realm connected.", ephemeral=True)
+        await interaction.response.defer()
+        self.connections = await self.repo.connections()
+        await self.render_choices(interaction)
+
+    async def review(self, interaction):
+        links = tuple(sorted(self.selected))
+        number = self.season["season_number"]
+        async def apply(confirmed):
+            await confirmed.response.defer()
+            await self.repo.activate_season(self.actor, number, links)
+            await confirmed.edit_original_response(content=f"Season {number} active. History was retained.", view=None)
+        await interaction.response.edit_message(
+            content=f"Activate season {number} with {len(links)} selected associations? "
+                    "Any previous active season becomes historical.",
+            view=ConfirmOperation(interaction, apply),
+        )
+
+    @discord.ui.button(label="Archive")
+    async def archive(self, interaction, button):
+        if self.season["status"] == "active":
+            await interaction.response.send_message("Activate another season before archiving the active season.", ephemeral=True)
+            return
+        async def apply(confirmed):
+            await confirmed.response.defer()
+            await self.repo.archive_season(self.actor, self.season["season_number"])
+            await confirmed.edit_original_response(content="Season archived. Historical records remain available.", view=None)
+
+        await interaction.response.edit_message(content="Archive this season?", view=ConfirmOperation(interaction, apply))
+
+
+class RealmDiscoveryView(PagedSelection):
+    def __init__(self, interaction, runtime, repo, account, realms, existing):
+        current = {str(row["realm_id"]): row for row in existing}
+        names = {row["label"].casefold() for row in existing}
+        entries = []
+        for realm in realms:
+            action = ("Reconnect existing" if realm.id in current else
+                      "Review matching name" if realm.name.casefold() in names else "Add new")
+            entries.append((f"{action} · {realm.name}", (realm, action)))
+
+        async def choose(selected, value):
+            realm, action = value
+
+            async def confirm(confirmed):
+                await confirmed.response.defer()
+                await runtime.connect(repo.guild_id, confirmed.user.id, account, realm.id)
+                await confirmed.edit_original_response(content="Realm connected. Existing records and season links were retained.", view=None)
+
+            await selected.response.edit_message(
+                content=f"{action} for **{discord.utils.escape_markdown(realm.name)}**. Different Realm IDs stay separate.",
+                view=ConfirmOperation(selected, confirm), allowed_mentions=discord.AllowedMentions.none(),
+            )
+        super().__init__(interaction, entries, choose)
