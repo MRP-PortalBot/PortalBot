@@ -125,10 +125,10 @@ async def leveling_input(wizard, interaction, repository, field):
             await action.callback(clicked)
         wizard.add_item(PanelButton(action.label, edit, row=3))
     if field == "rewards":
-        for bulk in (view.paste_rewards, view.upload_rewards, view.rainbow, view.download_template):
+        for bulk in (view.paste_rewards, view.upload_rewards, view.rainbow, view.download_template, view.use_default_rewards):
             async def submit(clicked, action=bulk):
                 await action.callback(clicked)
-            wizard.add_item(PanelButton(bulk.label, submit, row=3))
+            wizard.add_item(PanelButton(bulk.label, submit, row=4 if bulk is view.use_default_rewards else 3))
     if field in {"rewards", "add_reward"}:
         bindings = await levels.reward_bindings(wizard.guild_id)
         return ", ".join(f'{row["role_name"] or row["role_id"]} · {row["xp"]:,} XP' for row in bindings[:10]) or "No reward bindings"

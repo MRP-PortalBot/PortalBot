@@ -4,7 +4,9 @@ import csv
 from colorsys import hsv_to_rgb
 import io
 import os
+from pathlib import Path
 
+DEFAULT_REWARDS_CSV = Path(__file__).with_name("minecraft-realm-portal-rewards.csv")
 MAX_REWARDS = 80
 
 import discord
@@ -157,7 +159,8 @@ class RewardBulkModal(discord.ui.Modal, title="Import leveling rewards"):
                                                placeholder="Scout,100\nBuilder,450", max_length=4000)
             self.add_item(self.source)
 
-    def plan(self, interaction, entries):
+    @staticmethod
+    def plan(interaction, entries):
         guild = interaction.guild
         if not guild.me or not guild.me.guild_permissions.manage_roles:
             raise ValueError("PortalBot needs Manage Roles to validate reward roles.")
@@ -187,10 +190,18 @@ class RewardBulkModal(discord.ui.Modal, title="Import leveling rewards"):
             else:
                 text = self.source.value
             entries = parse_rewards(text)
-            plan = self.plan(interaction, entries)
         except (UnicodeError, ValueError, TimeoutError, discord.HTTPException) as error:
             message = str(error) if isinstance(error, ValueError) and not isinstance(error, UnicodeError) else "The UTF-8 CSV could not be read."
             await interaction.edit_original_response(content=message)
+            return
+        await self.preview_entries(interaction, entries)
+
+    @staticmethod
+    async def preview_entries(interaction, entries):
+        try:
+            plan = RewardBulkModal.plan(interaction, entries)
+        except ValueError as error:
+            await interaction.edit_original_response(content=str(error))
             return
         repo = CoreLevels(interaction.client.core_database)
         baseline = await repo.reward_bindings(interaction.guild_id)
@@ -204,7 +215,7 @@ class RewardBulkModal(discord.ui.Modal, title="Import leveling rewards"):
             await confirmed.response.defer()
             guild_id = confirmed.guild_id
             async with reward_edit_locks.setdefault(guild_id, asyncio.Lock()):
-                if await repo.reward_bindings(guild_id) != baseline or self.plan(confirmed, entries) != plan:
+                if await repo.reward_bindings(guild_id) != baseline or RewardBulkModal.plan(confirmed, entries) != plan:
                     raise ValueError("Roles or reward bindings changed. Preview the list again.")
                 if missing and not creation_approved(guild_id):
                     raise ValueError("Creating reward roles requires Beta approval for this guild.")
