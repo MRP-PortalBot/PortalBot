@@ -284,7 +284,7 @@ class CoreGuildConfigPanel(discord.ui.View):
         try:
             if category == "permissions":
                 roles = json.loads(value)
-                self.validate_roles(roles)
+                self.validate_roles(roles, allow_administrator=True)
                 changed = await self.repo.set_role_grants(self.config.guild_id, self.actor_id, field, roles, guard=self.edit_guard)
             else:
                 if category == "roles" and value is not None:

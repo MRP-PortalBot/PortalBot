@@ -43,6 +43,12 @@ class GuidedSetting(CoreGuildConfigPanel):
         }:
             wizard.add_item(PanelButton("Edit this setting", editor.open_input, row=3))
         value = editor.current()
+        if self.section == "Permissions":
+            names = []
+            for identifier in json.loads(value or "[]"):
+                role = self.guild.get_role(int(identifier))
+                names.append(role.name if role else f"Unavailable role ({identifier})")
+            return ", ".join(names) or "No staff roles selected"
         if self.section == "Roles" and value:
             role = self.guild.get_role(int(value))
             return role.name if role else f"Unavailable role ({value})"
