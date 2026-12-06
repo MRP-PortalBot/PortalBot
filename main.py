@@ -49,6 +49,7 @@ EXTENSIONS = (
     "utils.realm_profiles.rp_main",
     "utils.rules.rules_main",
     "utils.admin_mrp.commands",
+    "utils.community.community_main",
 )
 
 

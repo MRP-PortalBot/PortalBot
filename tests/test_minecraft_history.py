@@ -33,7 +33,7 @@ class MinecraftTests(unittest.IsolatedAsyncioTestCase):
         for guild_id, is_mrp in ((BETA_GUILD, True), (COASTAL_BETA_GUILD, False)):
             dashboard = Dashboard(actor, GuildConfig(guild_id, "UTC", 6, None, frozenset(), is_mrp), {}, {})
             self.assertEqual({item.label for item in dashboard.children},
-                             {label for key, (label, _, _) in MODULES.items() if key != "mrp" or is_mrp})
+                             {label for key, (label, _, _) in MODULES.items() if key != "website" and (key != "mrp" or is_mrp)})
             overview = ModuleOverview(dashboard, "minecraft")
             self.assertEqual({item.label for item in overview.children}, {"Wizard", "Manage Settings", "Back to modules"})
         self.assertIsNone(tree.get_command("mrp", guild=coastal))

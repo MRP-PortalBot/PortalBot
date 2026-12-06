@@ -77,6 +77,11 @@ class GuidedSetting(CoreGuildConfigPanel):
 
 
 async def feature_inputs(wizard, interaction, repository, field):
+    if field == "community_tools":
+        async def open_tools(clicked):
+            await open_community_tools(clicked, wizard.module)
+        wizard.add_item(PanelButton("Open module tools", open_tools, row=3))
+        return "Current drafts and approvals are available in module tools."
     if wizard.module == "leveling":
         return await leveling_input(wizard, interaction, repository, field)
     if wizard.module == "minecraft":
@@ -176,3 +181,19 @@ async def minecraft_input(wizard, interaction, repository, field):
         return ", ".join(row["label"] for row in connections[:10]) or "No connected Realms"
     active = await realm.season()
     return active["name"] if active else "No active season"
+
+
+async def open_community_tools(interaction, module):
+    from utils.community.application_admin import ApplicationAdmin
+    from utils.community.content import ContentAdmin, GuideAdmin
+    from utils.community.resources import website_integration_status
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    if module == "website":
+        await website_integration_status(interaction)
+        return
+    view = (ApplicationAdmin(interaction) if module == "applications" else GuideAdmin(interaction)
+            if module == "guides" else ContentAdmin(interaction, module))
+    await interaction.edit_original_response(content=None, embed=discord.Embed(title={
+        "applications": "Applications", "guides": "Guides", "gallery": "Galleries", "map_markers": "Map Markers",
+    }[module]), view=view)

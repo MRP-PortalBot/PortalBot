@@ -23,6 +23,15 @@ async def command_available(interaction, command):
         if interaction.guild_id not in BETA_TEST_CHANNELS:
             return False
         repository = CoreConfiguration(core)
+        community = {"apply": "applications", "applications": "applications",
+                     "application-review": "applications", "guide": "guides",
+                     "gallery": "gallery", "map": "map_markers"}
+        module = community.get(root.name, module)
+        if root.name == "application-review" or name == "gallery manage":
+            from utils.community.content import staff
+
+            if not await staff(interaction, module):
+                return False
         if root.name == "mrp":
             if name != "mrp directory view":
                 return False

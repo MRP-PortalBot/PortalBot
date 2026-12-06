@@ -98,6 +98,25 @@ MODULES = {
         Step("Welcome channel", "Choose the approved destination for join messages.", "Channels", "welcome_channel"),
         Step("Welcome color", "Choose the welcome embed color.", "Branding", "color", feature="welcome"),
     )),
+    "applications": ("Applications", "applications", (
+        Step("Application reviewers", "Delegate private review access.", "Permissions", "applications"),
+        Step("Application forms", "Create and publish versioned form drafts.", field="community_tools"),
+    )),
+    "guides": ("Guides", "guides", (
+        Step("Guide staff", "Choose staff for this module.", "Permissions", "guides"),
+        Step("Guide content", "Import and preview a guide draft.", field="community_tools"),
+    )),
+    "gallery": ("Galleries", "gallery", (
+        Step("Gallery staff", "Choose staff to review submitted screenshots.", "Permissions", "gallery"),
+        Step("Moderation queue", "Review pending gallery submissions.", field="community_tools"),
+    )),
+    "map_markers": ("Map Markers", "map_markers", (
+        Step("Marker staff", "Choose staff to review locations.", "Permissions", "map_markers"),
+        Step("Moderation queue", "Review pending map locations.", field="community_tools"),
+    )),
+    "website": ("Website Integration", None, (
+        Step("Website approvals", "Review existing website approvals for this guild.", field="community_tools"),
+    )),
     "mrp": ("Minecraft Realm Portal", "realm_profiles", (
         Step("Realm directory and operations", "Review MRP-only module availability and provisioning holds.", "Modules", "realm_profiles"),
         Step("Application responses", "Review the approved MRP response route.", "Channels", "realm_channel_response"),
@@ -154,7 +173,7 @@ class Dashboard(discord.ui.View):
         super().__init__(timeout=300)
         self.guild_id, self.actor = config.guild_id, interaction.user.id
         self.config, self.progress, self.readiness = config, progress, readiness
-        self.modules = [key for key in MODULES if key != "mrp" or config.is_mrp]
+        self.modules = [key for key in MODULES if (key != "mrp" or config.is_mrp) and (key != "website" or "website" in readiness)]
         for index, module in enumerate(self.modules):
             async def choose(clicked, selected=module):
                 view = ModuleOverview(self, selected)
@@ -217,6 +236,10 @@ async def load_dashboard(interaction):
     records = await repository.database.fetch("""SELECT module,current_step,completed,skipped FROM configuration_progress
         WHERE guild_id=%s AND entity_id=0 AND wizard_version=1""", (config.guild_id,))
     readiness = {}
+    authorized_site = await repository.database.fetch("""SELECT 1 FROM website_integrations
+        WHERE guild_id=%s AND approved_at IS NOT NULL AND revoked_at IS NULL LIMIT 1""", (config.guild_id,))
+    if authorized_site or await repository.permit_tier(interaction.user.id) >= 3:
+        readiness["website"] = "Paused · Beta test destination required"
     if config.setup_step >= 6:
         readiness["guild"] = "Ready"
     if config.module_enabled("minecraft"):
@@ -370,6 +393,11 @@ async def open_wizard(interaction, module):
 
 async def open_module(interaction, module):
     if not await require_admin(interaction):
+        return
+    if module in {"applications", "guides", "gallery", "map_markers", "website"}:
+        from .wizard_inputs import open_community_tools
+
+        await open_community_tools(interaction, module)
         return
     if module == "minecraft":
         from utils.minecraft.commands import configure

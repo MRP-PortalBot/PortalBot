@@ -31,7 +31,9 @@ MRP_OWNER_FILTER = """(
     )
 )"""
 MRP_OWNER_PARAMS = (SYNTHETIC_ID_START, SYNTHETIC_GUILD_END, SYNTHETIC_ID_START, str(BETA_GUILD))
-KNOWN_MODULES = frozenset({
+COMMUNITY_MODULES = {"applications": "Applications", "guides": "Guides", "gallery": "Galleries",
+                     "map_markers": "Map Markers", "website": "Website Integration"}
+KNOWN_MODULES = frozenset(COMMUNITY_MODULES) | frozenset({
     "daily_questions", "build", "levels", "profile", "realm_profiles", "realm_management",
     "rules", "moderation", "welcome", "minecraft",
 })
@@ -47,7 +49,7 @@ EXTRA_FIELDS = {
 }
 CARD_FIELDS = frozenset({"inherit_branding", "title", "accent", "background", "logo", "visible", "ordering", "roles"})
 ROLE_ROUTES = {"admin_role": "legacy_admin_review", "announce_role_id": "competition.local.announce"}
-DELEGATED_MODULES = frozenset({"profile", "daily_questions", "build", "rules", "levels", "moderation", "minecraft"})
+DELEGATED_MODULES = frozenset({"applications", "guides", "gallery", "map_markers","profile", "daily_questions", "build", "rules", "levels", "moderation", "minecraft"})
 ROUTES = {
     "welcome_channel": "welcome", "rule_channel": "rules", "bannedlist_response_channel": "moderation",
     "daily_question_channel": "daily_questions.post", "question_suggest_channel": "daily_questions.suggestions",

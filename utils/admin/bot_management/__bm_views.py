@@ -9,7 +9,7 @@ from utils.core_features.__branding import BRAND_FIELDS, brand_embed, resolve_br
 from utils.core_features.__guild import DELEGABLE_MODULES, MODULES, guild_administrator, guild_config, legacy_realm_guild, module_available, module_selected
 from utils.database.__guild_models import GuildBranding, GuildRoleGrant
 from utils.database.core_configuration import (
-    BETA_TEST_CHANNELS, DELEGATED_MODULES, EXTRA_FIELDS, LEVEL_FIELDS, MRP_MODULES, PREFERENCES, ROLE_ROUTES, ROUTES,
+    BETA_TEST_CHANNELS, COMMUNITY_MODULES, DELEGATED_MODULES, EXTRA_FIELDS, LEVEL_FIELDS, MRP_MODULES, PREFERENCES, ROLE_ROUTES, ROUTES,
 )
 from utils.database.core_profiles import CoreProfiles
 from utils.helpers.__logging_module import get_log
@@ -106,7 +106,8 @@ class CoreGuildConfigPanel(discord.ui.View):
         self.scope = scope
         self.channel = BETA_TEST_CHANNELS[config.guild_id]
         self.edit_message = edit_message or interaction.edit_original_response
-        available = {key: label for key, label in MODULES.items() if config.is_mrp or key not in MRP_MODULES}
+        available = {key: label for key, label in (MODULES | COMMUNITY_MODULES).items()
+                     if (config.is_mrp or key not in MRP_MODULES) and key != "website"}
         channel_fields = {key: CHANNELS[key] for key in (*ROUTES, "blocked_channels")
                           if config.is_mrp or key not in MRP_CHANNEL_FIELDS}
         self.fields = {

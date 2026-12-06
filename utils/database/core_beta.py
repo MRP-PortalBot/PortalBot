@@ -7,7 +7,7 @@ from queue import LifoQueue
 import pymysql
 from pymysql.cursors import DictCursor
 
-from migrations import phase5_progress
+from migrations import phase5_progress, phase6
 
 
 CORE_HOST = "8adce65d.db.apollopanel.com"
@@ -175,7 +175,8 @@ class CoreBetaDatabase:
             version = rows(connection, "SELECT version, LOWER(HEX(artifact_sha256)) AS sha FROM schema_versions ORDER BY version")
             baseline = {"version": SCHEMA_VERSION, "sha": SCHEMA_SHA256}
             upgraded = {"version": 2, "sha": phase5_progress.DIGEST}
-            if tuple(version) not in ((baseline,), (baseline, upgraded)):
+            community = {"version": 3, "sha": phase6.DIGEST}
+            if tuple(version) not in ((baseline,), (baseline, upgraded), (baseline, upgraded, community)):
                 raise CoreDatabaseError("Unsupported Core Beta schema version or checksum")
             version = list(version)
             existing = rows(connection, """SELECT 1 FROM information_schema.TABLES
@@ -198,6 +199,18 @@ class CoreBetaDatabase:
             if version == [baseline]:
                 rows(connection, "INSERT INTO schema_versions(version,artifact_sha256) VALUES(2,UNHEX(%s))",
                      (phase5_progress.DIGEST,))
+                connection.commit()
+            if community not in version:
+                for statement in phase6.DDL:
+                    rows(connection, statement)
+            for table, names in phase6.COLUMNS.items():
+                found = rows(connection, """SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS
+                   WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s""", (table,))
+                if not names <= {row["name"] for row in found}:
+                    raise CoreDatabaseError("Phase 6 application columns are missing")
+            if community not in version:
+                rows(connection, "INSERT INTO schema_versions(version,artifact_sha256) VALUES(3,UNHEX(%s))",
+                     (phase6.DIGEST,))
                 connection.commit()
         finally:
             rows(connection, "SELECT RELEASE_LOCK('portalbot_core_beta_phase5_schema')")

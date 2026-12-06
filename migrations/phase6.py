@@ -1,0 +1,13 @@
+"""Add versioned application identities and draft progress to existing Core Beta tables."""
+from hashlib import sha256
+
+DDL = (
+    "ALTER TABLE application_forms ADD COLUMN IF NOT EXISTS form_key VARCHAR(64) NULL",
+    "ALTER TABLE application_forms ADD COLUMN IF NOT EXISTS published_key VARCHAR(64) NULL",
+    "ALTER TABLE application_forms ADD UNIQUE INDEX IF NOT EXISTS phase6_published_form (guild_id,published_key)",
+    "ALTER TABLE community_applications ADD COLUMN IF NOT EXISTS wizard_page SMALLINT UNSIGNED NOT NULL DEFAULT 0",
+    "ALTER TABLE community_applications ADD COLUMN IF NOT EXISTS edit_revision BIGINT UNSIGNED NOT NULL DEFAULT 0",
+)
+DIGEST = sha256("\n".join(DDL).encode()).hexdigest()
+COLUMNS = {"application_forms": {"form_key", "published_key"},
+           "community_applications": {"wizard_page", "edit_revision"}}
