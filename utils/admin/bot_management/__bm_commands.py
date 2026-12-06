@@ -295,11 +295,11 @@ async def setup(bot: discord.Client):
 
     if getattr(bot, "core_database", None):
         from utils.minecraft.commands import MinecraftCommands
-        from .configuration_wizard import configuration_group
+        from .configuration_wizard import configuration_command
 
         for guild_id in BETA_TEST_CHANNELS:
             guild = discord.Object(id=guild_id)
-            bot.tree.add_command(configuration_group(guild_id), guild=guild)
+            bot.tree.add_command(configuration_command(), guild=guild)
             bot.tree.add_command(MinecraftCommands(), guild=guild)
     else:
         bot.tree.add_command(ConfigCommands())

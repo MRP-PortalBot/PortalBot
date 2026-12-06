@@ -39,7 +39,7 @@ async def configure(interaction):
     active = await repo.season()
     embed = discord.Embed(title="Minecraft configuration")
     embed.add_field(name="Module", value="Enabled" if config and config.module_enabled("minecraft")
-                    else "Disabled. Enable it under /configure guild → Modules.")
+                    else "Disabled. Enable it under /configure → Guild → Manage Settings → Modules.")
     embed.add_field(name="Active season", value=active["name"][:1024] if active else "None")
     summary = "\n".join(f'{row["id"]} · {row["label"]} ({row["state"]})' for row in connections)
     embed.add_field(name="Realm connections", value=summary[:1000] or "No Realm connections", inline=False)
@@ -387,7 +387,7 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
         else:
             selected = next((row for row in connections if str(row["id"]) == connection), None)
         if selected is None:
-            await interaction.edit_original_response(content="Choose a Realm connection or set a default in /configure minecraft.")
+            await interaction.edit_original_response(content="Choose a Realm connection or set a default under /configure → Minecraft → Manage Settings.")
             return
         from .live_presentation import stored_panel
 

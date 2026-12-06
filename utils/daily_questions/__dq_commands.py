@@ -49,7 +49,7 @@ class DailyQuestionCommands(commands.GroupCog, name="questions"):
 
             route = await repo.outbound_channel(interaction.guild_id, "daily_questions.post")
             await interaction.response.send_message(
-                f"Scheduled questions use <#{route}>." if route else "Assign the approved test channel in /configure questions setup.",
+                f"Scheduled questions use <#{route}>." if route else "Assign the approved test channel in /configure → Daily Questions → Wizard.",
                 view=QuestionTools(interaction), ephemeral=True,
             )
             return

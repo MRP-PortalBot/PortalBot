@@ -8,7 +8,7 @@ import discord
 
 from utils.admin.bot_management.__bm_commands import setup
 from utils.admin.bot_management.__bm_views import CoreGuildConfigPanel
-from utils.admin.bot_management.configuration_wizard import MODULES
+from utils.admin.bot_management.configuration_wizard import Dashboard, MODULES, ModuleOverview
 from utils.database.core_configuration import BETA_GUILD, COASTAL_BETA_GUILD, BETA_MINECRAFT_CHANNELS, GuildConfig
 from utils.database.core_minecraft import CoreMinecraft
 from utils.minecraft.activity_credit import credited_totals
@@ -23,13 +23,19 @@ class MinecraftTests(unittest.IsolatedAsyncioTestCase):
         await setup(SimpleNamespace(core_database=True, tree=tree))
         guild = discord.Object(id=BETA_GUILD)
         configure = tree.get_command("configure", guild=guild)
-        self.assertEqual({command.name for command in configure.commands}, set(MODULES) | {"setup"})
-        for module in MODULES:
-            self.assertEqual({child.name for child in configure.get_command(module).commands}, {"setup", "view"})
+        self.assertIsInstance(configure, discord.app_commands.Command)
+        self.assertEqual(configure.parameters, [])
         minecraft = tree.get_command("minecraft", guild=guild)
         self.assertEqual({command.name for command in minecraft.commands}, {"status", "players", "timeline", "leaderboard", "panel", "refresh"})
         coastal = discord.Object(id=COASTAL_BETA_GUILD)
-        self.assertEqual({c.name for c in tree.get_command("configure", guild=coastal).commands}, (set(MODULES) - {"mrp"}) | {"setup"})
+        self.assertEqual(tree.get_command("configure", guild=coastal).parameters, [])
+        actor = SimpleNamespace(user=SimpleNamespace(id=23))
+        for guild_id, is_mrp in ((BETA_GUILD, True), (COASTAL_BETA_GUILD, False)):
+            dashboard = Dashboard(actor, GuildConfig(guild_id, "UTC", 6, None, frozenset(), is_mrp), {}, {})
+            self.assertEqual({item.label for item in dashboard.children},
+                             {label for key, (label, _, _) in MODULES.items() if key != "mrp" or is_mrp})
+            overview = ModuleOverview(dashboard, "minecraft")
+            self.assertEqual({item.label for item in overview.children}, {"Wizard", "Manage Settings", "Back to modules"})
         self.assertIsNone(tree.get_command("mrp", guild=coastal))
         self.assertEqual(BETA_MINECRAFT_CHANNELS[COASTAL_BETA_GUILD], 1578497285409480907)
         for registered in (minecraft, tree.get_command("configure", guild=coastal)):

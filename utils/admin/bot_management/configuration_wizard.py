@@ -6,7 +6,7 @@ import discord
 from discord import app_commands
 
 from utils.database.configuration_progress import ConfigurationProgress
-from utils.database.core_configuration import BETA_GUILD, BETA_TEST_CHANNELS, CoreConfiguration
+from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
 from .__bm_views import CoreGuildConfigPanel, PanelButton, PanelSelect
 from .wizard_inputs import GuidedSetting, feature_inputs
 
@@ -153,43 +153,66 @@ class Dashboard(discord.ui.View):
     def __init__(self, interaction, config, progress, readiness):
         super().__init__(timeout=300)
         self.guild_id, self.actor = config.guild_id, interaction.user.id
-        self.selected = "guild"
         self.config, self.progress, self.readiness = config, progress, readiness
-        choices = [(key, value[0]) for key, value in MODULES.items() if key != "mrp" or config.is_mrp]
-        self.add_item(PanelSelect(self, choices, "Choose a module", self.choose, selected=self.selected))
+        self.modules = [key for key in MODULES if key != "mrp" or config.is_mrp]
+        for index, module in enumerate(self.modules):
+            async def choose(clicked, selected=module):
+                view = ModuleOverview(self, selected)
+                await clicked.response.edit_message(content=None, embed=view.embed(), view=view)
+
+            self.add_item(PanelButton(MODULES[module][0], choose, row=index // 5))
 
     async def interaction_check(self, interaction):
         return await require_admin(interaction, self.guild_id, self.actor)
 
+    def status(self, module):
+        return self.readiness.get(module) or state_for(self.config, module, self.progress.get(module))
+
     def embed(self):
-        embed = discord.Embed(title="PortalBot setup", description="Choose a module to set up, resume, or review.")
-        for key, (name, _, _) in MODULES.items():
-            if key != "mrp" or self.config.is_mrp:
-                value = self.readiness.get(key) or state_for(self.config, key, self.progress.get(key))
-                embed.add_field(name=name, value=value)
+        embed = discord.Embed(title="PortalBot configuration", description="Choose a module to see its settings and status.")
+        for module in self.modules:
+            embed.add_field(name=MODULES[module][0], value=self.status(module))
         return embed
 
-    async def choose(self, interaction, value):
-        self.selected = value
-        for item in self.children:
-            if isinstance(item, PanelSelect):
-                for option in item.options:
-                    option.default = option.value == value
-        await interaction.response.edit_message(view=self)
 
-    @discord.ui.button(label="Setup / Resume", style=discord.ButtonStyle.primary, row=1)
-    async def start(self, interaction, button):
-        await open_wizard(interaction, self.selected)
+class ModuleOverview(discord.ui.View):
+    def __init__(self, dashboard, module):
+        super().__init__(timeout=300)
+        self.dashboard = dashboard
+        self.module = module
 
-    @discord.ui.button(label="View", row=1)
-    async def inspect(self, interaction, button):
-        await open_module(interaction, self.selected)
+    async def interaction_check(self, interaction):
+        return await self.dashboard.interaction_check(interaction)
+
+    def embed(self):
+        name, _, steps = MODULES[self.module]
+        embed = discord.Embed(title=f"{name} configuration")
+        embed.add_field(name="Status", value=self.dashboard.status(self.module), inline=False)
+        progress = self.dashboard.progress.get(self.module)
+        if progress:
+            reviewed = len(json.loads(progress["completed"]))
+            skipped = len(json.loads(progress["skipped"]))
+            embed.add_field(name="Wizard progress", value=f"{reviewed} reviewed · {skipped} skipped · {len(steps)} steps",
+                            inline=False)
+        embed.add_field(name="Settings covered", value=", ".join(step.name for step in steps), inline=False)
+        return embed
+
+    @discord.ui.button(label="Wizard", style=discord.ButtonStyle.primary)
+    async def wizard(self, interaction, button):
+        await open_wizard(interaction, self.module)
+
+    @discord.ui.button(label="Manage Settings")
+    async def manage(self, interaction, button):
+        await open_module(interaction, self.module)
+
+    @discord.ui.button(label="Back to modules")
+    async def back(self, interaction, button):
+        await interaction.response.defer()
+        dashboard = await load_dashboard(interaction)
+        await interaction.edit_original_response(content=None, embed=dashboard.embed(), view=dashboard)
 
 
-async def show_dashboard(interaction: discord.Interaction):
-    if not await require_admin(interaction):
-        return
-    await interaction.response.defer(ephemeral=True, thinking=True)
+async def load_dashboard(interaction):
     repository, config = await load_guild(interaction)
     records = await repository.database.fetch("""SELECT module,current_step,completed,skipped FROM configuration_progress
         WHERE guild_id=%s AND entity_id=0 AND wizard_version=1""", (config.guild_id,))
@@ -212,7 +235,15 @@ async def show_dashboard(interaction: discord.Interaction):
 
         if not approved_forum(interaction.guild):
             readiness["build"] = "Paused · approved forum required"
-    view = Dashboard(interaction, config, {row["module"]: row for row in records}, readiness)
+    return Dashboard(interaction, config, {row["module"]: row for row in records}, readiness)
+
+
+@app_commands.guild_only()
+async def show_dashboard(interaction: discord.Interaction):
+    if not await require_admin(interaction):
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    view = await load_dashboard(interaction)
     await interaction.edit_original_response(embed=view.embed(), view=view)
 
 
@@ -311,9 +342,16 @@ class Wizard(discord.ui.View):
             view=ConfirmOperation(interaction, finish), ephemeral=True,
         )
 
+    @discord.ui.button(label="Overview", row=1)
+    async def overview(self, interaction, button):
+        await interaction.response.defer()
+        dashboard = await load_dashboard(interaction)
+        view = ModuleOverview(dashboard, self.module) if self.module in dashboard.modules else dashboard
+        await interaction.edit_original_response(content=None, embed=view.embed(), view=view)
+
     @discord.ui.button(label="Exit", row=1)
     async def exit(self, interaction, button):
-        await interaction.response.edit_message(content="Progress saved. Open Setup to resume.", embed=None, view=None)
+        await interaction.response.edit_message(content="Progress saved. Open the module’s Wizard from /configure to resume.", embed=None, view=None)
 
 
 async def open_wizard(interaction, module):
@@ -393,24 +431,9 @@ async def open_module(interaction, module):
 
         label = {"build": "Competition operations", "questions": "Question operations", "mrp": "Review provisioning"}[module]
         panel.add_item(PanelButton(label, operations))
-    await interaction.edit_original_response(embed=panel.embed(), view=panel)
+    await interaction.edit_original_response(content=None, embed=panel.embed(), view=panel)
 
 
-def configuration_group(guild_id):
-    root = app_commands.Group(name="configure", description="PortalBot configuration", guild_only=True)
-    root.command(name="setup", description="Review modules and continue setup")(show_dashboard)
-
-    def add_group(module, label):
-        group = app_commands.Group(name=module, description=f"Configure {label}", parent=root)
-        @group.command(name="setup", description=f"Set up {label}")
-        async def setup(interaction: discord.Interaction):
-            await open_wizard(interaction, module)
-
-        @group.command(name="view", description=f"View {label} settings")
-        async def view(interaction: discord.Interaction):
-            await open_module(interaction, module)
-
-    for module, (label, _, _) in MODULES.items():
-        if module != "mrp" or guild_id == BETA_GUILD:
-            add_group(module, label)
-    return root
+def configuration_command():
+    return app_commands.Command(name="configure", description="Open the PortalBot configuration dashboard.",
+                                callback=show_dashboard)
