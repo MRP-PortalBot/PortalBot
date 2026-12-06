@@ -489,7 +489,7 @@ class MinecraftCommands(app_commands.Group, name="minecraft", description="Minec
                             message = await channel.fetch_message(record["message_id"])
                             if message.author.id != confirmed.client.user.id:
                                 raise ValueError("The panel is paused. The recorded message belongs to another author.")
-                            await message.delete()
+                            await runtime.publications.write_message(channel.id, message.delete)
                         except discord.NotFound as error:
                             if error.code != 10008:
                                 raise ValueError("The panel is paused. The message could not be verified.") from None

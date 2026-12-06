@@ -6,6 +6,7 @@ from hashlib import sha256
 import io
 import json
 import logging
+import re
 import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -26,6 +27,14 @@ log = logging.getLogger(__name__)
 
 def signature_for(*parts):
     return sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def live_embed_signature(embed):
+    payload = embed.to_dict()
+    for field in payload.get("fields", ()):
+        if field["name"] in {"Last successful observations", "Last successful reading"}:
+            field["value"] = re.sub(r"<t:(\d+):T>", lambda match: str(int(match[1]) // 60), field["value"])
+    return signature_for("live-publication-minute-v1", payload)
 
 
 class LeaderboardBrowse(discord.ui.View):
@@ -64,6 +73,8 @@ class MinecraftPublications:
         self.checked = {}
         self.metrics = {}
         self.metrics_retry = {}
+        self.channel_write_locks = {}
+        self.channel_next_write = {}
 
     async def run(self):
         await self.bot.wait_until_ready()
@@ -90,6 +101,26 @@ class MinecraftPublications:
         if not (permissions.view_channel and permissions.send_messages and permissions.embed_links):
             raise ValueError("Bot cannot publish to the approved Beta channel")
         return channel
+
+    async def write_message(self, channel_id, operation, **options):
+        """Space out publication writes from both lanes, including manual refreshes."""
+        lock = self.channel_write_locks.setdefault(channel_id, asyncio.Lock())
+        async with lock:
+            delay = self.channel_next_write.get(channel_id, 0) - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            cooldown = 3
+            try:
+                return await operation(**options)
+            except discord.HTTPException as error:
+                if error.status == 429:
+                    try:
+                        cooldown = max(cooldown, float(error.response.headers.get("Retry-After", 5)))
+                    except (AttributeError, TypeError, ValueError):
+                        cooldown = 5
+                raise
+            finally:
+                self.channel_next_write[channel_id] = time.monotonic() + cooldown
 
     async def needs_update(self, repo, channel, kind, key, signature, *, verify=False):
         record = await repo.published_message(kind, key)
@@ -140,7 +171,7 @@ class MinecraftPublications:
         if message_id:
             options = {"content": None} if kind == "panel" and key.startswith("panel:") else {}
             try:
-                await channel.get_partial_message(message_id).edit(
+                await self.write_message(channel.id, channel.get_partial_message(message_id).edit,
                     embed=embed, attachments=[file] if file else [], view=view,
                     allowed_mentions=discord.AllowedMentions.none(), **options,
                 )
@@ -156,7 +187,8 @@ class MinecraftPublications:
             options = {"file": file} if file else {}
             allowed = discord.AllowedMentions(everyone=False, roles=False, users=[mention] if mention else False,
                                               replied_user=False)
-            message = await channel.send(content=mention.mention if mention else None, embed=embed, view=view,
+            message = await self.write_message(channel.id, channel.send,
+                                         content=mention.mention if mention else None, embed=embed, view=view,
                                          allowed_mentions=allowed, nonce=nonce, **options)
             message_id = message.id
             await repo.finish_publication(kind, key, message_id)
@@ -168,7 +200,7 @@ class MinecraftPublications:
         embed = await stored_panel(repo, channel.guild, selected, title)
         return await self.deliver(
             repo, channel, "panel", f'panel:{selected["id"]}', selected["id"], embed=embed,
-            signature=signature_for("status-panel-no-controls-v1", embed.to_dict()), verify=verify,
+            signature=live_embed_signature(embed), verify=verify,
         )
 
     async def enable_status_panel(self, repo, channel, selected):
@@ -216,7 +248,8 @@ class MinecraftPublications:
                         await self.stories(repo, channel, identifier, settings)
                     elif kind == "metrics" and selected and selected["state"] == "authorized":
                         embed = await self.render_metrics(repo, identifier, title)
-                        await self.deliver(repo, channel, "panel", key, identifier, embed=embed)
+                        await self.deliver(repo, channel, "panel", key, identifier, embed=embed,
+                                           signature=live_embed_signature(embed))
                     elif kind == "panel" and selected:
                         await self.publish_status_panel(repo, channel, selected, title, verify=force)
                     elif kind == "timeline":
