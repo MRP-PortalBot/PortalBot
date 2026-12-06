@@ -288,7 +288,7 @@ class CoreGuildConfigPanel(discord.ui.View):
                 changed = await self.repo.set_role_grants(self.config.guild_id, self.actor_id, field, roles, guard=self.edit_guard)
             else:
                 if category == "roles" and value is not None:
-                    self.validate_roles([value])
+                    self.validate_roles([value], allow_administrator=field == "admin_role")
                 elif category == "community profiles" and field == "roles":
                     self.validate_roles(json.loads(value), community=True)
                 elif field == "blocked_channels" and any(
@@ -358,10 +358,11 @@ class CoreGuildConfigPanel(discord.ui.View):
                           status="Server avatar updated." if attachment else "Server avatar reset.",
                           current=avatar.url if avatar else None)
 
-    def validate_roles(self, identifiers, *, community=False):
+    def validate_roles(self, identifiers, *, community=False, allow_administrator=False):
         for identifier in identifiers:
             role = valid_role(self.guild, identifier)
-            if not role or role.permissions.administrator or (community and not safe_role(self.guild, role)):
+            if (not role or role.permissions.administrator and not allow_administrator
+                    or community and not safe_role(self.guild, role)):
                 raise ValueError("Choose eligible, assignable roles from this guild.")
 
     async def toggle(self, interaction):

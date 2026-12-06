@@ -42,7 +42,11 @@ class GuidedSetting(CoreGuildConfigPanel):
             "bot_avatar", "visible", "roles",
         }:
             wizard.add_item(PanelButton("Edit this setting", editor.open_input, row=3))
-        return editor.current()
+        value = editor.current()
+        if self.section == "Roles" and value:
+            role = self.guild.get_role(int(value))
+            return role.name if role else f"Unavailable role ({value})"
+        return value
 
     async def open_input(self, interaction):
         value = self.current()

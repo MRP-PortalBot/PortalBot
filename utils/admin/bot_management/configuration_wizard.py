@@ -23,7 +23,7 @@ class Step:
 
 MODULES = {
     "guild": ("Guild", None, (
-        Step("Administrator roles", "Review who can configure the guild and which roles receive operational access.", "Roles", "admin_role"),
+        Step("Administrator roles", "Choose the guild’s administrator role for PortalBot’s records. Setup access follows Discord’s Administrator permission.", "Roles", "admin_role"),
         Step("Guild identity", "Set the name shown in PortalBot content.", "General", "server_name"),
         Step("Local timezone", "Controls time-based features unless a module has an override.", "General", "timezone"),
         Step("Command prefix", "Changes how members invoke the authorized prefix command.", "General", "prefix"),
