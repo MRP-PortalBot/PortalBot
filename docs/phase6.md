@@ -35,3 +35,52 @@ The public CoastalCraft/coastalcraft.github.io repository uses static GitHub Pag
 3. Confirm a guide acknowledgment is tied to its published version and private guides stay out of public previews.
 4. Submit a screenshot twice and verify the duplicate is rejected. Check that an unreviewed marker is visible only in the owner and reviewer workflows.
 5. Verify public previews omit private content and that no Beta workflow writes to the production website.
+
+## Approved decision coverage
+
+| Decision | Implemented | Remaining development |
+| --- | --- | --- |
+| 1. Universal applications | Guild-scoped versioned forms and a resumable wizard | Full form configuration and branded entry points |
+| 2. Application entry methods | Community slash command | Persistent entry panels, MRP routing and Coastal website entry |
+| 3. Destination membership | Membership policy, verified-account option and role eligibility | Destination membership resolution for remote callers |
+| 4. Acceptance and onboarding | Staff decision is persisted | Invitations, delivery, pending onboarding and role assignment |
+| 5. MRP community connections | Existing Realm infrastructure | Connection approval, exposed form authorization, routing and disconnection |
+| 6. Review destinations | Private staff command and protected status transitions | Channel and forum routing, per-form reviewer roles, assignments, private notes and full decision history |
+| 7. Form builder | Validated JSON import, typed answers and conditional questions | Interactive builder, branding and scoped profile autofill |
+| 8. Applicant dashboard | Same-guild status, resume, withdraw and information replies | Cross-community history, notifications and invitation retrieval |
+| 9. Application automation | Manual review | Configurable automation, delivery state and staff fallback |
+| 10. Templates and migration | Starter templates and recovered Coastal draft | Template sharing and import/export workflow |
+| 11. Community guides | Guild-scoped drafting, publishing and reading | Persistent panels, selected-role access and integration into applications and onboarding |
+| 12. Seasonal and permanent guides | Versioned pages with nested section paths | Explicit season association, copy-forward, richer page content and content editing |
+| 13. Acknowledgment | Reference, whole guide, section and required page modes with version-specific records | Resume interface, carry-forward controls and completion actions |
+| 14. Completion management | Staff CSV export of completed acknowledgments | Dashboards, filters, deadlines, reminders, overrides and attendance eligibility integration |
+| 15. Gallery organization | Existing collections and active/default collection routing | Collection management, permissions, destinations and archive controls |
+| 16. Gallery submissions | Slash and own-message submissions, multi-image validation and deduplication | Persistent forum submission and caption workflow, Realm Stories intake and destination selection |
+| 17. Gallery moderation | Review queue and explicit publish/decline | Collection policies, ownership, reports, archive and recovery |
+| 18. Gallery browsing | Search, sorting, season and collection filters and on-demand full-resolution browsing | Persistent panels, previous/next image navigation and authorized website links |
+| 19. Marker organization | Active season and default Realm association for new markers | Historical selection, categories, icons and expanded visibility |
+| 20. Marker submission and ownership | Coordinate entry, preview and staff decisions | Configurable questionnaires, multiple owners, edits, transfers and archives |
+| 21. Marker directory | Public directory filters, coordinate display and conversion, and nearest-marker ordering | Multiple-owner filtering, permitted answer search, persistent panels and interactive map links |
+| 22. Website architecture | Centralized guild-scoped approvals and public-content previews | Live integration and per-feature publication policy |
+| 23. Synchronization | Downloadable preview | Outbound publishing, batching, retries, history, removals and manual sync |
+| 24. Website applications | Coastal-only authorization boundary | Shared application intake, OAuth, trusted backend and website workflow |
+| 25. Website permissions | Platform approval checks and guild-scoped preview | Full platform connection management and community publication controls |
+| 26. Configuration | Existing dashboard, progress and activation framework | Complete per-setting wizards and editable Manage Settings for all five modules |
+| 27. Delivery | Intermediate Beta deployment at e2e2ae3 | Focused verification of remaining work, full Phase 6 Beta deployment and owner acceptance |
+
+### Operational activation holds
+
+Keep automatic notifications, invitation creation and delivery, role writes,
+historical replay, and production publishing inactive during Beta development.
+
+### External requirements for Coastal Craft website applications
+
+- A separately approved Beta website origin and test deployment destination.
+- An HTTPS backend trusted to verify a Discord identity and call PortalBot's
+  application service. The public browser must have no database access.
+- A separate Discord OAuth application with the exact backend callback URL
+  registered. The backend needs confidential credentials and server-side
+  session storage.
+- Beta-only service credentials configured outside the website and scoped to the
+  test deployment. A separate repository or explicitly approved test destination
+  is needed for live outbound publishing tests.

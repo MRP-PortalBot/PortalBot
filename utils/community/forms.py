@@ -52,8 +52,20 @@ def validate_form(value):
     cooldown = value.get("cooldown_hours", 0)
     if type(cooldown) is not int or not 0 <= cooldown <= 8760:
         raise ValueError("Use a cooldown of 0–8760 hours.")
+    roles = {}
+    for field in ("required_roles", "excluded_roles"):
+        ids = value.get(field, [])
+        if not isinstance(ids, list) or len(ids) > 25 or any(
+                type(role) is not int or not 0 < role < 2**64 for role in ids):
+            raise ValueError("Use up to 25 numeric Discord role IDs per eligibility list.")
+        roles[field] = sorted(set(ids))
+    if set(roles["required_roles"]) & set(roles["excluded_roles"]):
+        raise ValueError("An eligibility role cannot be both required and excluded.")
+    if membership == "nonmember" and roles["required_roles"]:
+        raise ValueError("A nonmember application cannot require a community role.")
     return {"name": title.strip(), "description": description, "questions": questions,
-            "membership": membership, "verified": value.get("verified") is True, "cooldown_hours": cooldown}
+            "membership": membership, "verified": value.get("verified") is True, "cooldown_hours": cooldown,
+            **roles}
 
 
 def visible(question, answers):

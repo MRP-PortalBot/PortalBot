@@ -1,8 +1,9 @@
 """Beta community content edits using the Phase 4 canonical tables."""
 import asyncio
+import csv
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 from uuid import uuid4
 
@@ -54,10 +55,21 @@ def validated_guide(data):
                 or not 1 <= len(page["title"]) <= 100 or not isinstance(page.get("text"), str)
                 or not 1 <= len(page["text"]) <= 4000):
             raise ValueError("Every page needs a title and up to 4,000 characters of text.")
-        clean.append({"title": page["title"], "text": page["text"]})
+        section = page.get("section", [])
+        required = page.get("required", True)
+        if (not isinstance(section, list) or len(section) > 4
+                or any(not isinstance(name, str) or not 1 <= len(name.strip()) <= 100 for name in section)
+                or not isinstance(required, bool)):
+            raise ValueError("Use up to four section names per page and a boolean required value.")
+        clean.append({"title": page["title"], "text": page["text"],
+                      "section": [name.strip() for name in section], "required": required})
     completion = data.get("completion", "reference")
-    if completion not in ("reference", "guide"):
-        raise ValueError("Choose reference or guide acknowledgment.")
+    if completion not in ("reference", "guide", "section", "page"):
+        raise ValueError("Choose reference, guide, section, or page acknowledgment.")
+    if completion == "section" and any(not page["section"] for page in clean):
+        raise ValueError("Place every page in a section for section acknowledgment.")
+    if completion == "page" and not any(page["required"] for page in clean):
+        raise ValueError("Mark at least one page as required.")
     return key, title, {"pages": clean, "visibility": visibility, "completion": completion}
 
 
@@ -111,6 +123,29 @@ class GuideAdmin(ScopedAdminView):
     @discord.ui.button(label="Upload guide draft")
     async def upload(self, interaction, button):
         await interaction.response.send_modal(GuideUpload(self))
+
+    @discord.ui.button(label="Export completion CSV")
+    async def export_completion(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        database = interaction.client.core_database
+        records = await database.fetch("""SELECT g.guide_key,g.title,a.guide_version,a.discord_id,
+            a.display_name,a.submitted_at FROM guide_acknowledgements a
+            JOIN community_guides g ON g.guild_id=a.guild_id AND g.guide_key=a.guide_key
+                AND g.version=a.guide_version
+            WHERE a.guild_id=%s AND a.outcome='acknowledged'
+            ORDER BY g.guide_key,a.guide_version,a.submitted_at,a.id""", (interaction.guild_id,))
+        output = StringIO(newline="")
+        fields = ("guide_key", "title", "guide_version", "discord_id", "display_name", "submitted_at")
+        writer = csv.DictWriter(output, fieldnames=fields)
+        writer.writeheader()
+        for record in records:
+            writer.writerow({
+                field: "'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@"))
+                else value
+                for field, value in record.items()
+            })
+        with discord.File(BytesIO(output.getvalue().encode("utf-8-sig")), "guide-completion.csv") as file:
+            await interaction.edit_original_response(attachments=[file])
 
 
 class ResourceModal(discord.ui.Modal):

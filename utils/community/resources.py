@@ -1,6 +1,8 @@
 """Preview the existing Core community resources without publishing to Discord or the website."""
 import io
 import json
+from decimal import Decimal, InvalidOperation
+from hashlib import sha256
 
 import discord
 from discord import app_commands
@@ -32,11 +34,31 @@ async def guide_visible(interaction, visibility):
     return visibility in ("public", "members") or visibility == "staff" and await staff(interaction, "guides")
 
 
+def guide_unit(data, index):
+    mode = data.get("completion", "reference")
+    page = data["pages"][index]
+    if mode == "page" and page.get("required", True):
+        return f"page:{index}"
+    if mode == "section" and page.get("section"):
+        section = json.dumps(page["section"], ensure_ascii=False)
+        return "section:" + sha256(section.encode()).hexdigest()
+    return None
+
+
 class GuidePages(ResourceSelection):
     def __init__(self, interaction, selected, entries, action):
         super().__init__(interaction, "guides", entries, action)
         self.selected = selected
+        self.page_index = None
         self.acknowledge.disabled = json.loads(selected["content"]).get("completion") != "guide"
+
+    def opened_page(self, data, index):
+        self.page_index = index
+        mode = data.get("completion")
+        self.acknowledge.label = {
+            "section": "Acknowledge section", "page": "Acknowledge page",
+        }.get(mode, "Acknowledge guide")
+        self.acknowledge.disabled = mode != "guide" and guide_unit(data, index) is None
 
     async def current(self, interaction):
         rows = await interaction.client.core_database.fetch("""SELECT content FROM community_guides
@@ -50,8 +72,13 @@ class GuidePages(ResourceSelection):
         from .content import audit, lock_module
 
         data = await self.current(interaction)
-        if not data or not await guide_visible(interaction, data["visibility"]) or data.get("completion") != "guide":
+        if not data or not await guide_visible(interaction, data["visibility"]):
             await interaction.response.send_message("This guide version is no longer available.", ephemeral=True)
+            return
+        mode = data.get("completion")
+        unit = guide_unit(data, self.page_index) if self.page_index is not None else None
+        if mode != "guide" and not unit:
+            await interaction.response.send_message("Choose a section or required page first.", ephemeral=True)
             return
         await interaction.response.defer()
         key, version = self.selected["guide_key"], self.selected["version"]
@@ -64,17 +91,34 @@ class GuidePages(ResourceSelection):
                 raise ValueError("The guide version changed.")
             source = f"beta:{key}:{version}:{actor}"
             with conn.cursor() as cursor:
+                args = (self.guild_id, key, version, actor, interaction.user.display_name[:255])
+                if unit:
+                    cursor.execute("""INSERT IGNORE INTO guide_acknowledgements
+                        (guild_id,guide_key,guide_version,discord_id,display_name,answer,outcome,submitted_at,source_key)
+                        VALUES(%s,%s,%s,%s,%s,%s,'progress',UTC_TIMESTAMP(6),%s)""",
+                        (*args, unit, f"{source}:{unit}"))
+                    if cursor.rowcount:
+                        audit(conn, self.guild_id, actor, "guides", "acknowledge_unit", f"{key}:{version}:{unit}")
+                    progress = rows(conn, """SELECT answer FROM guide_acknowledgements
+                        WHERE guild_id=%s AND guide_key=%s AND guide_version=%s AND discord_id=%s
+                        AND outcome='progress'""", args[:4])
+                    required = {guide_unit(data, i) for i in range(len(data["pages"]))} - {None}
+                    if not required.issubset({row["answer"] for row in progress}):
+                        return False
                 cursor.execute("""INSERT IGNORE INTO guide_acknowledgements(guild_id,guide_key,guide_version,discord_id,
                     display_name,outcome,submitted_at,source_key) VALUES(%s,%s,%s,%s,%s,'acknowledged',UTC_TIMESTAMP(6),%s)""",
-                    (self.guild_id, key, version, actor, interaction.user.display_name[:255], source))
+                    (*args, source))
                 if cursor.rowcount:
                     audit(conn, self.guild_id, actor, "guides", "acknowledge", f"{key}:{version}")
+                return True
         try:
-            await interaction.client.core_database.transaction(operation)
+            complete = await interaction.client.core_database.transaction(operation)
         except ValueError as error:
             await interaction.followup.send(str(error), ephemeral=True)
             return
-        await interaction.followup.send("Acknowledgment recorded for this guide version.", ephemeral=True)
+        message = ("Acknowledgment recorded for this guide version." if complete else
+                   "Progress saved. Acknowledge the remaining sections or required pages to complete this guide.")
+        await interaction.followup.send(message, ephemeral=True)
 
 
 @app_commands.guild_only()
@@ -94,18 +138,22 @@ async def guide(interaction: discord.Interaction):
     async def choose(clicked, selected):
         data = json.loads(selected["content"])
         pages = data.get("pages") or []
-        entries = [(page["title"], (page["title"], page["text"])) for page in pages
+        entries = [(" / ".join([*page.get("section", []), page["title"]])[:100], index)
+                   for index, page in enumerate(pages)
                    if isinstance(page, dict) and isinstance(page.get("title"), str) and isinstance(page.get("text"), str)]
         if not entries:
             await clicked.response.edit_message(content="This guide has no readable pages.", view=None)
             return
 
-        async def show(page_click, page):
+        async def show(page_click, index):
             live = await view.current(page_click)
             if not live or not await guide_visible(page_click, live["visibility"]):
                 await page_click.response.send_message("This guide version is no longer available.", ephemeral=True)
                 return
-            await page_click.response.edit_message(embed=discord.Embed(title=page[0][:256], description=page[1][:4000]),
+            page = live["pages"][index]
+            view.opened_page(live, index)
+            await page_click.response.edit_message(embed=discord.Embed(title=page["title"][:256], description=page["text"][:4000]),
+                                                   view=view,
                                                    allowed_mentions=discord.AllowedMentions.none())
         view = GuidePages(clicked, selected, entries, show)
         await clicked.response.edit_message(content=selected["title"] or "Choose a page.", view=view)
@@ -129,16 +177,30 @@ class Gallery(app_commands.Group, name="gallery", description="Browse the commun
             await interaction.response.send_message("Gallery staff access is required.", ephemeral=True)
 
     @app_commands.command(name="view", description="Browse the community’s gallery images.")
-    async def view(self, interaction: discord.Interaction, search: str = ""):
+    @app_commands.choices(sort=[app_commands.Choice(name=name.title(), value=name)
+                                for name in ("newest", "oldest", "random")])
+    @app_commands.describe(season="Filter by community season ID", collection="Filter by collection title")
+    async def view(self, interaction: discord.Interaction, search: str = "", season: str = "",
+                   collection: str = "", sort: str = "newest"):
         await interaction.response.defer(ephemeral=True, thinking=True)
         if not await enabled(interaction, "gallery"):
             await interaction.edit_original_response(content="Galleries are disabled here.")
             return
         db = interaction.client.core_database
-        entries = await db.fetch("""SELECT id,title,contributor,posted_on FROM gallery_entries
-             WHERE guild_id=%s AND removed=0 AND image IS NOT NULL AND forum_state='published'
-               AND LOCATE(%s,CONCAT_WS(' ',title,caption,contributor))>0
-             ORDER BY posted_on DESC,id DESC LIMIT 100""", (interaction.guild_id, search[:100]))
+        ordering = {"newest": "e.posted_on DESC,e.id DESC", "oldest": "e.posted_on,e.id",
+                    "random": "RAND()"}[sort]
+        query = """SELECT e.id,e.title,e.contributor,e.posted_on FROM gallery_entries e
+             LEFT JOIN gallery_collections c ON c.guild_id=e.guild_id AND c.id=e.collection_id
+             WHERE e.guild_id=%s AND e.removed=0 AND e.image IS NOT NULL AND e.forum_state='published'
+               AND LOCATE(%s,CONCAT_WS(' ',e.title,e.caption,e.contributor))>0"""
+        parameters = [interaction.guild_id, search[:100]]
+        if season:
+            query += " AND CAST(c.community_season_id AS CHAR)=%s"
+            parameters.append(season)
+        if collection:
+            query += " AND c.title=%s"
+            parameters.append(collection)
+        entries = await db.fetch(f"{query} ORDER BY {ordering} LIMIT 100", tuple(parameters))
         if not entries:
             await interaction.edit_original_response(content="No matching published images.")
             return
@@ -169,6 +231,28 @@ class Gallery(app_commands.Group, name="gallery", description="Browse the commun
             [(row["title"] or row["contributor"] or f'Image {row["id"]}', row) for row in entries], show))
 
 
+def nearby_coordinates(value):
+    if not value.strip():
+        return None
+    try:
+        x, z = (Decimal(part.strip()) for part in value.split(","))
+        if all(number.is_finite() and abs(number) <= 30000000 for number in (x, z)):
+            return x.quantize(Decimal("0.0001")), z.quantize(Decimal("0.0001"))
+    except (InvalidOperation, ValueError):
+        pass
+    raise ValueError("Enter nearby coordinates as X, Z within the world bounds.")
+
+
+def marker_coordinates(row, dimension):
+    x, z = row["x"], row["z"]
+    y = f', {row["y"]}' if row["y"] is not None else ""
+    coordinates = f'`{x:g}{y}, {z:g}`'
+    if dimension == "end":
+        return coordinates
+    factor, label = (8, "Overworld") if dimension == "nether" else (Decimal("0.125"), "Nether")
+    return f'{coordinates} · {label} `{x * factor:g}, {z * factor:g}`'
+
+
 class CommunityMap(app_commands.Group, name="map", description="Browse community map markers"):
     @app_commands.command(name="submit", description="Submit a marker for the active season and default Realm.")
     async def submit(self, interaction: discord.Interaction):
@@ -192,17 +276,42 @@ class CommunityMap(app_commands.Group, name="map", description="Browse community
 
     @app_commands.command(name="view", description="List published markers and their coordinates.")
     @app_commands.choices(dimension=[app_commands.Choice(name=name.title(), value=name) for name in ("overworld", "nether", "end")])
-    async def view(self, interaction: discord.Interaction, dimension: str, search: str = ""):
+    @app_commands.describe(near="Find the closest markers to X, Z in this dimension",
+                           season="Filter by community season ID", realm="Filter by Realm connection ID")
+    async def view(self, interaction: discord.Interaction, dimension: str, search: str = "",
+                   season: str = "", realm: str = "", category: str = "", owner: discord.Member | None = None,
+                   near: str = ""):
         await interaction.response.defer(ephemeral=True, thinking=True)
         if not await enabled(interaction, "map_markers"):
             await interaction.edit_original_response(content="Map markers are disabled here.")
             return
-        records = await interaction.client.core_database.fetch("""SELECT marker_key,x,z,category,JSON_VALUE(text_lines,'$[0]') AS title FROM map_markers
-            WHERE guild_id=%s AND LOWER(dimension)=%s AND state='active'
-              AND JSON_VALUE(style,'$.visibility')='public'
-              AND LOCATE(%s,CONCAT_WS(' ',marker_key,category,text_lines))>0
-            ORDER BY marker_key LIMIT 30""", (interaction.guild_id, dimension, search[:100]))
-        lines = [f'{(row["title"] or row["marker_key"])[:70]} · X {row["x"]:g}, Z {row["z"]:g}' for row in records]
+        try:
+            origin = nearby_coordinates(near)
+        except ValueError as error:
+            await interaction.edit_original_response(content=str(error))
+            return
+        query = """SELECT marker_key,x,z,category,JSON_VALUE(text_lines,'$[0]') AS title,
+                    JSON_VALUE(style,'$.y') AS y FROM map_markers
+                    WHERE guild_id=%s AND LOWER(dimension)=%s AND state='active'
+                      AND JSON_VALUE(style,'$.visibility')='public'
+                      AND LOCATE(%s,CONCAT_WS(' ',marker_key,category,text_lines))>0"""
+        parameters = [interaction.guild_id, dimension, search[:100]]
+        for value, predicate in (
+            (season, "JSON_VALUE(style,'$.season_id')=%s"),
+            (realm, "JSON_VALUE(style,'$.connection_id')=%s"),
+            (category, "category=%s"),
+            (owner.id if owner else None, "author_id=%s"),
+        ):
+            if value:
+                query += " AND " + predicate
+                parameters.append(value)
+        if origin:
+            query += " ORDER BY POW(x-%s,2)+POW(z-%s,2), marker_key"
+            parameters.extend(origin)
+        else:
+            query += " ORDER BY marker_key"
+        records = await interaction.client.core_database.fetch(query + " LIMIT 30", tuple(parameters))
+        lines = [f'{(row["title"] or row["marker_key"])[:70]} · {marker_coordinates(row, dimension)}' for row in records]
         await interaction.edit_original_response(embed=discord.Embed(title=f"{dimension.title()} markers",
              description="\n".join(lines)[:4000] or "No matching public markers."), allowed_mentions=discord.AllowedMentions.none())
 

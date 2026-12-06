@@ -102,14 +102,17 @@ class Applications:
             self.audit(conn, actor, "request_information" if staff else "provide_information", identifier)
         await self.db.transaction(operation)
 
-    def eligible(self, conn, form, member_id, is_member):
+    def eligible(self, conn, form, member_id, is_member, role_ids):
         membership = form["membership"]
         if (membership == "member" and not is_member) or (membership == "nonmember" and is_member):
             raise ValueError("You do not meet the membership requirement for this form.")
+        if (not set(form.get("required_roles", ())).issubset(role_ids)
+                or set(form.get("excluded_roles", ())).intersection(role_ids)):
+            raise ValueError("You do not meet the role requirements for this form.")
         if form["verified"] and not rows(conn, "SELECT 1 FROM verified_minecraft_accounts WHERE discord_id=%s", (member_id,)):
             raise ValueError("Verify your Minecraft account first.")
 
-    async def start(self, member_id, name, version, *, is_member):
+    async def start(self, member_id, name, version, *, is_member, role_ids=()):
         member_id = snowflake(member_id)
         if member_id >= SYNTHETIC_ID_START:
             raise ValueError("Use a valid Discord account.")
@@ -122,7 +125,7 @@ class Applications:
                 raise ValueError("The application is closed or changed. Open the menu again.")
             form = found[0]
             settings = json.loads(form["definition"])
-            self.eligible(conn, settings, member_id, is_member)
+            self.eligible(conn, settings, member_id, is_member, role_ids)
             prior = rows(conn, """SELECT a.id,a.status,COALESCE(a.reviewed_at,a.submitted_at) AS seen
                 FROM community_applications a JOIN application_forms f
                   ON a.guild_id=f.guild_id AND a.form_version=f.version
@@ -156,7 +159,7 @@ class Applications:
             (self.guild_id, member_id, identifier))
         return result[0] if result else None
 
-    async def progress(self, member_id, identifier, revision, direction, value=None, *, is_member=True):
+    async def progress(self, member_id, identifier, revision, direction, value=None, *, is_member=True, role_ids=()):
         def operation(conn):
             self.lock(conn)
             result = rows(conn, """SELECT a.answers,a.wizard_page,a.edit_revision,f.definition
@@ -170,7 +173,7 @@ class Applications:
             questions, answers = form["questions"], json.loads(state["answers"])
             index = state["wizard_page"]
             if direction == "submit":
-                self.eligible(conn, form, member_id, is_member)
+                self.eligible(conn, form, member_id, is_member, role_ids)
                 if index != len(questions) or any(q["required"] and visible(q, answers) and q["id"] not in answers
                                                    for q in questions):
                     raise ValueError("Review and complete the required questions first.")

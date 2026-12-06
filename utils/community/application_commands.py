@@ -83,7 +83,12 @@ class ApplicantView(discord.ui.View):
         await interaction.response.defer()
         repository = repo(interaction)
         try:
-            await repository.progress(self.actor, self.state["id"], self.state["edit_revision"], direction, value)
+            member = interaction.user
+            await repository.progress(
+                self.actor, self.state["id"], self.state["edit_revision"], direction, value,
+                is_member=isinstance(member, discord.Member),
+                role_ids=[role.id for role in getattr(member, "roles", ())],
+            )
             if direction == "submit":
                 await interaction.edit_original_response(content="Application submitted. Check /applications for updates.", embed=None, view=None)
             else:
@@ -156,7 +161,8 @@ async def apply(interaction: discord.Interaction):
         await clicked.response.defer()
         try:
             identifier = await repository.start(clicked.user.id, clicked.user.display_name, version,
-                                                is_member=isinstance(clicked.user, discord.Member))
+                                                is_member=isinstance(clicked.user, discord.Member),
+                                                role_ids=[role.id for role in getattr(clicked.user, "roles", ())])
             await show_draft(clicked, identifier)
         except ValueError as error:
             await clicked.edit_original_response(content=str(error), view=None)
