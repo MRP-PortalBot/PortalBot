@@ -171,7 +171,7 @@ class Dashboard(discord.ui.View):
     def embed(self):
         embed = discord.Embed(title="PortalBot configuration", description="Choose a module to see its settings and status.")
         for module in self.modules:
-            embed.add_field(name=MODULES[module][0], value=self.status(module))
+            embed.add_field(name=MODULES[module][0], value=self.status(module), inline=False)
         return embed
 
 
