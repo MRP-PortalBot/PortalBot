@@ -7,7 +7,7 @@ Phase 6 changes reuse the Core Beta schema and the existing guild-scoped configu
 | Module | Workflow |
 | --- | --- |
 | Applications | Private /apply, authorized Realm routes, cross-community /applications, persistent application panels, versioned form settings, private staff review, invitation retrieval and accepted-member onboarding. Outbound delivery remains subject to the Beta activation holds below. |
-| Guides | Upload versioned JSON guides, preview and explicitly publish in Discord. /guide browses active public, members and staff guides, with optional whole-guide acknowledgment per version. |
+| Guides | Edit permanent and seasonal guides through Discord, preview and publish versions, browse nested sections, resume reading, and manage completion. The active season is resolved at browse time. |
 | Galleries | /gallery submit and Submit to Gallery for the contributor's own attachments. Retains originals, generates thumbnails, deduplicates by digest, and queues submissions for private staff review. /gallery view browses approved entries. |
 | Map Markers | /map submit stores private review submissions tied to the active season and default Realm. Staff may review and explicitly publish. /map view lists public dimension-scoped markers and /map mine lists the caller's private submissions. |
 | Website Integration | Displays existing platform approvals and supports a read-only content preview for approved features. Website application eligibility is scoped to Coastal Craft. |
@@ -23,7 +23,7 @@ The public CoastalCraft/coastalcraft.github.io repository uses static GitHub Pag
 ## Open development items
 
 - Coastal website authentication and application intake remain Phase 6.5.
-- Guide season assignment and copy-forward, hierarchical or role-gated content, section and page completion, persistent panels, progress and staff tracking, reminders, and completion actions.
+- Guide synchronization to the website remains Phase 6.5. Guide completion is available as an eligibility check for future attendance work.
 - Gallery collection management and moderation policies, Realm Stories and forum integrations, richer browsing and contributor workflows, synchronized removal and timed archive.
 - Map questionnaire and category configuration, richer ownership and filters, nearby search, and map integration.
 - Website outbound synchronization, history, retries, and backend integration. Module setup needs additional settings coverage.
@@ -50,10 +50,10 @@ The public CoastalCraft/coastalcraft.github.io repository uses static GitHub Pag
 | 8. Applicant dashboard | Cross-community history, resume, withdraw, information replies, responses, reapplication and invitation retrieval | Beta delivery hold and owner verification |
 | 9. Application automation | Manual or automatic eligible approval, delivery status and failure notification to approved review channels | Beta delivery hold and owner verification |
 | 10. Templates and migration | Starter templates, form duplication, JSON export/import and immutable pinned versions | Owner verification of recovered Coastal draft before publication |
-| 11. Community guides | Guild-scoped drafting, publishing and reading | Persistent panels, selected-role access and integration into applications and onboarding |
-| 12. Seasonal and permanent guides | Versioned pages with nested section paths | Explicit season association, copy-forward, richer page content and content editing |
-| 13. Acknowledgment | Reference, whole guide, section and required page modes with version-specific records | Resume interface, carry-forward controls and completion actions |
-| 14. Completion management | Staff CSV export of completed acknowledgments | Dashboards, filters, deadlines, reminders, overrides and attendance eligibility integration |
+| 11. Community guides | Persistent panels, guild-scoped reading with four visibility policies, and optional application and onboarding requirements | Owner verification |
+| 12. Seasonal and permanent guides | Active-season and historical browsing, planned-season drafts, copy-forward without evidence, hierarchical section and page editing, media, rules and guide references, and template import/export | Owner verification |
+| 13. Acknowledgment | Reference, whole guide, section and required-page modes, reading resume, version- and season-specific evidence, configurable completion carry-forward, and opt-in completion actions | Beta delivery hold and owner verification |
+| 14. Completion management | Staff dashboard and member, guide, season, role and status filters, deadlines, manual and scheduled reminders, audited overrides, historical evidence and CSV export. Reusable completion eligibility is available for Phase 7 attendance | Beta delivery hold and owner verification |
 | 15. Gallery organization | Existing collections and active/default collection routing | Collection management, permissions, destinations and archive controls |
 | 16. Gallery submissions | Slash and own-message submissions, multi-image validation and deduplication | Persistent forum submission and caption workflow, Realm Stories intake and destination selection |
 | 17. Gallery moderation | Review queue and explicit publish/decline | Collection policies, ownership, reports, archive and recovery |
@@ -86,6 +86,22 @@ as in progress for staff reconciliation because Discord may already have created
 Phase 6.1 adds nullable workflow, availability and Realm routing fields while
 preserving schema version 3 and its recorded checksum. The change does not
 rewrite the 77 Coastal application records or publish recovered version 11.
+
+### Guides owner verification
+
+1. In Guides Setup, edit a permanent guide and prepare a guide for a planned season.
+2. Publish the planned guide and verify member browsing exposes it when that season activates. Copy it to another season and confirm the copy starts with no acknowledgments.
+3. Verify each visibility and acknowledgment mode, resume after reopening the guide, then publish updates with both carry-forward choices.
+4. Filter the staff dashboard and export the CSV. Check that a reset changes current completion and retains the earlier evidence.
+5. Use a test form to verify optional application and onboarding guide requirements.
+
+Guide delivery is off by default. Approved test guilds can opt in through
+`PORTALBOT_BETA_GUIDE_DELIVERY_GUILDS`. The Guides module must also be enabled,
+and the guide must configure the action. Scheduled reminders use the saved
+interval and optional audience roles. Seasonal reminders run for the active
+season. Staff notifications use the approved Beta channel. Persistent Discord
+panel posting uses the existing explicit confirmation and approved channel.
+The guide implementation uses existing version and acknowledgment tables.
 
 ### External requirements for Coastal Craft website applications
 

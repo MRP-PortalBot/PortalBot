@@ -8,6 +8,7 @@ from discord import app_commands
 from utils.database.configuration_progress import ConfigurationProgress
 from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
 from utils.community.application_settings import FORM_SETTINGS
+from utils.community.guide_admin import GUIDE_SETTINGS
 from .__bm_views import CoreGuildConfigPanel, PanelButton, PanelSelect
 from .wizard_inputs import GuidedSetting, feature_inputs
 
@@ -107,7 +108,8 @@ MODULES = {
     )),
     "guides": ("Guides", "guides", (
         Step("Guide staff", "Choose staff for this module.", "Permissions", "guides"),
-        Step("Guide content", "Import and preview a guide draft.", field="community_tools"),
+        Step("Guide content", "Create or edit a draft and organize its pages.", field="community_tools"),
+        *(Step(label, "Choose a guide and edit this setting.", field=f"guide:{field}") for field, label in GUIDE_SETTINGS.items()),
     )),
     "gallery": ("Galleries", "gallery", (
         Step("Gallery staff", "Choose staff to review submitted screenshots.", "Permissions", "gallery"),

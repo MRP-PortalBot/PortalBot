@@ -1,9 +1,8 @@
 """Beta community content edits using the Phase 4 canonical tables."""
 import asyncio
-import csv
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
-from io import BytesIO, StringIO
+from io import BytesIO
 import json
 from uuid import uuid4
 
@@ -13,7 +12,6 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from utils.database.core_beta import rows
 from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
 from utils.minecraft.admin import ConfirmOperation, ScopedAdminView
-from .forms import KEY
 
 
 async def staff(interaction, module):
@@ -36,116 +34,6 @@ def lock_module(conn, guild, module):
 def audit(conn, guild, actor, module, action, key):
     rows(conn, """INSERT INTO audit_events(guild_id,actor_id,category,action,target_key,occurred_at)
         VALUES(%s,%s,%s,%s,%s,UTC_TIMESTAMP(6))""", (guild, actor, module, action, str(key)))
-
-
-def validated_guide(data):
-    if not isinstance(data, dict) or not isinstance(data.get("pages"), list):
-        raise ValueError("Supply a guide object with a pages array.")
-    title = data.get("title")
-    key = data.get("key")
-    if not isinstance(title, str) or not 1 <= len(title) <= 200 or not isinstance(key, str) or not KEY.fullmatch(key):
-        raise ValueError("Set a guide title and a lowercase guide key.")
-    pages = data["pages"]
-    visibility = data.get("visibility", "staff")
-    if visibility not in ("public", "members", "staff") or not 1 <= len(pages) <= 40:
-        raise ValueError("Use a supported visibility and 1–40 pages.")
-    clean = []
-    for page in pages:
-        if (not isinstance(page, dict) or not isinstance(page.get("title"), str)
-                or not 1 <= len(page["title"]) <= 100 or not isinstance(page.get("text"), str)
-                or not 1 <= len(page["text"]) <= 4000):
-            raise ValueError("Every page needs a title and up to 4,000 characters of text.")
-        section = page.get("section", [])
-        required = page.get("required", True)
-        if (not isinstance(section, list) or len(section) > 4
-                or any(not isinstance(name, str) or not 1 <= len(name.strip()) <= 100 for name in section)
-                or not isinstance(required, bool)):
-            raise ValueError("Use up to four section names per page and a boolean required value.")
-        clean.append({"title": page["title"], "text": page["text"],
-                      "section": [name.strip() for name in section], "required": required})
-    completion = data.get("completion", "reference")
-    if completion not in ("reference", "guide", "section", "page"):
-        raise ValueError("Choose reference, guide, section, or page acknowledgment.")
-    if completion == "section" and any(not page["section"] for page in clean):
-        raise ValueError("Place every page in a section for section acknowledgment.")
-    if completion == "page" and not any(page["required"] for page in clean):
-        raise ValueError("Mark at least one page as required.")
-    return key, title, {"pages": clean, "visibility": visibility, "completion": completion}
-
-
-class GuideUpload(discord.ui.Modal, title="Import guide draft"):
-    def __init__(self, parent):
-        super().__init__()
-        self.parent = parent
-        self.upload = discord.ui.FileUpload(min_values=1, max_values=1)
-        self.add_item(discord.ui.Label(text="Guide JSON", component=self.upload))
-
-    async def on_submit(self, interaction):
-        if not await self.parent.interaction_check(interaction):
-            return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            attachment = self.upload.values[0]
-            if not 0 < attachment.size <= 180000 or not attachment.filename.endswith(".json"):
-                raise ValueError("Upload a guide JSON file within 180 KB.")
-            async with asyncio.timeout(8):
-                key, title, data = validated_guide(json.loads(await attachment.read()))
-        except (ValueError, UnicodeError, discord.HTTPException, TimeoutError) as error:
-            await interaction.edit_original_response(content=str(error)[:1000])
-            return
-        database = interaction.client.core_database
-        def save(conn):
-            rows(conn, "SELECT guild_id FROM guilds WHERE guild_id=%s FOR UPDATE", (interaction.guild_id,))
-            version = rows(conn, """SELECT COALESCE(MAX(version),0)+1 AS version FROM community_guides
-                WHERE guild_id=%s AND guide_key=%s""", (interaction.guild_id, key))[0]["version"]
-            rows(conn, """INSERT INTO community_guides(guild_id,guide_key,version,title,content)
-                VALUES(%s,%s,%s,%s,%s)""", (interaction.guild_id, key, version, title, json.dumps(data)))
-            audit(conn, interaction.guild_id, interaction.user.id, "guides", "draft", key)
-            return version
-        version = await database.transaction(save)
-        async def publish(confirmed):
-            await confirmed.response.defer()
-            def activate(conn):
-                lock_module(conn, confirmed.guild_id, "guides")
-                rows(conn, "UPDATE community_guides SET active_key=NULL WHERE guild_id=%s AND guide_key=%s",
-                     (confirmed.guild_id, key))
-                rows(conn, """UPDATE community_guides SET active_key=1,effective_at=UTC_TIMESTAMP(6)
-                    WHERE guild_id=%s AND guide_key=%s AND version=%s""", (confirmed.guild_id, key, version))
-                audit(conn, confirmed.guild_id, confirmed.user.id, "guides", "publish", f"{key}:{version}")
-            await database.transaction(activate)
-            await confirmed.edit_original_response(content="Guide published in Discord.", embed=None, view=None)
-        await interaction.edit_original_response(content=f"Draft v{version} saved. Confirm to publish in Discord.",
-            embed=discord.Embed(title=title, description=data["pages"][0]["text"]),
-            view=ConfirmOperation(interaction, publish), allowed_mentions=discord.AllowedMentions.none())
-
-
-class GuideAdmin(ScopedAdminView):
-    @discord.ui.button(label="Upload guide draft")
-    async def upload(self, interaction, button):
-        await interaction.response.send_modal(GuideUpload(self))
-
-    @discord.ui.button(label="Export completion CSV")
-    async def export_completion(self, interaction, button):
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        database = interaction.client.core_database
-        records = await database.fetch("""SELECT g.guide_key,g.title,a.guide_version,a.discord_id,
-            a.display_name,a.submitted_at FROM guide_acknowledgements a
-            JOIN community_guides g ON g.guild_id=a.guild_id AND g.guide_key=a.guide_key
-                AND g.version=a.guide_version
-            WHERE a.guild_id=%s AND a.outcome='acknowledged'
-            ORDER BY g.guide_key,a.guide_version,a.submitted_at,a.id""", (interaction.guild_id,))
-        output = StringIO(newline="")
-        fields = ("guide_key", "title", "guide_version", "discord_id", "display_name", "submitted_at")
-        writer = csv.DictWriter(output, fieldnames=fields)
-        writer.writeheader()
-        for record in records:
-            writer.writerow({
-                field: "'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@"))
-                else value
-                for field, value in record.items()
-            })
-        with discord.File(BytesIO(output.getvalue().encode("utf-8-sig")), "guide-completion.csv") as file:
-            await interaction.edit_original_response(attachments=[file])
 
 
 class ResourceModal(discord.ui.Modal):

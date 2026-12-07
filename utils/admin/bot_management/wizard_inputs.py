@@ -77,6 +77,17 @@ class GuidedSetting(CoreGuildConfigPanel):
 
 
 async def feature_inputs(wizard, interaction, repository, field):
+    if field and field.startswith("guide:"):
+        from utils.community.guide_admin import latest_guides, setup_setting
+        from utils.community.guide_views import repository as guide_repository
+        from utils.community.guides import decode
+
+        key = field.split(":", 1)[1]
+        async def edit(clicked):
+            await setup_setting(clicked, key)
+        wizard.add_item(PanelButton("Edit guide setting", edit, row=3))
+        return "\n".join(f'{record["title"]} · {record["title"] if key == "title" else decode(record).get(key)}'
+                         for record in latest_guides(await guide_repository(interaction).versions())) or None
     if field and field.startswith("application:"):
         from utils.community.application_commands import repo
         from utils.community.application_settings import FORM_SETTINGS, choose_setting_form
@@ -197,7 +208,8 @@ async def minecraft_input(wizard, interaction, repository, field):
 
 async def open_community_tools(interaction, module):
     from utils.community.application_admin import ApplicationAdmin
-    from utils.community.content import ContentAdmin, GuideAdmin
+    from utils.community.content import ContentAdmin
+    from utils.community.guide_admin import GuideAdmin
     from utils.community.resources import website_integration_status
 
     await interaction.response.defer(ephemeral=True, thinking=True)

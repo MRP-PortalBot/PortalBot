@@ -105,6 +105,12 @@ def validate_form(value):
         if not isinstance(template, str) or len(template) > 1000:
             raise ValueError("Notification templates may use up to 1,000 characters.")
         options[field] = template
+    for field in ("required_guides", "onboarding_guides"):
+        keys = value.get(field, [])
+        if not isinstance(keys, list) or len(keys) > 10 or any(
+                not isinstance(key, str) or not KEY.fullmatch(key) for key in keys):
+            raise ValueError("Enter up to ten guide keys for each requirement.")
+        options[field] = list(dict.fromkeys(keys))
     return {"name": title.strip(), "description": description, "questions": questions,
             "membership": membership, "verified": value.get("verified") is True, "cooldown_hours": cooldown,
             **roles, **options}

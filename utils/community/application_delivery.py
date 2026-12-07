@@ -94,6 +94,12 @@ async def onboard(bot, repository, record, form, member):
             or workflow.get("onboarding") != "pending" or not workflow.get("delivery_requested")
             or not await bot.core_module_enabled(repository.guild_id, "applications")):
         return
+    if required := form.get("onboarding_guides"):
+        from .guides import Guides
+        guides = Guides(repository.db, repository.guild_id)
+        for key in required:
+            if not await guides.eligible(member.id, key):
+                return
 
     async def roles():
         guild = member.guild
@@ -109,7 +115,7 @@ async def onboard(bot, repository, record, form, member):
     await effect(repository, record, "roles", roles, retry=True, reclaim=True)
 
 
-async def on_join(bot, member):
+async def resume_member_onboarding(bot, member, *, guide_key=None):
     if not delivery_enabled(member.guild.id) or not await bot.core_module_enabled(member.guild.id, "applications"):
         return
     repository = Applications(bot.core_database, member.guild.id)
@@ -117,7 +123,18 @@ async def on_join(bot, member):
         WHERE guild_id=%s AND discord_id=%s AND status='accepted' AND JSON_VALUE(workflow,'$.onboarding')='pending'""",
         (member.guild.id, member.id))
     for row in candidates:
-        await deliver(bot, repository, row["id"], member=member)
+        if guide_key is None:
+            await deliver(bot, repository, row["id"], member=member)
+            continue
+        record = await application(repository, row["id"])
+        if record:
+            form = json.loads(record["definition"])
+            if guide_key in form.get("onboarding_guides", ()):
+                await onboard(bot, repository, record, form, member)
+
+
+async def on_join(bot, member):
+    await resume_member_onboarding(bot, member)
 
 
 async def resume_onboarding(bot):

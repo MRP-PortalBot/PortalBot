@@ -125,6 +125,11 @@ class Applications:
             raise ValueError("You do not meet the role requirements for this form.")
         if form["verified"] and not rows(conn, "SELECT 1 FROM verified_minecraft_accounts WHERE discord_id=%s", (member_id,)):
             raise ValueError("Verify your Minecraft account first.")
+        if required := form.get("required_guides"):
+            from .guides import completed_in_transaction
+            missing = [key for key in required if not completed_in_transaction(conn, self.guild_id, member_id, key)]
+            if missing:
+                raise ValueError("Complete these community guides first: " + ", ".join(missing))
 
     async def start(self, member_id, name, version, *, is_member, role_ids=(), authorize=None):
         member_id = snowflake(member_id)
