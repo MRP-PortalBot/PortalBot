@@ -1,12 +1,17 @@
 """Guild-bound application drafts and decisions in Core Beta."""
 from datetime import datetime, timedelta, timezone
 import json
+import os
 
 from utils.database.core_beta import rows
 from utils.database.core_configuration import BETA_TEST_CHANNELS, SYNTHETIC_ID_START, snowflake
-from .forms import KEY, answer_value, validate_form, visible
+from .forms import KEY, answer_value, ready_to_publish, validate_form, visible
 
 ACTIVE = ("draft", "submitted", "information_requested")
+
+
+def delivery_enabled(guild):
+    return guild in BETA_TEST_CHANNELS and str(guild) in os.getenv("PORTALBOT_BETA_APPLICATION_DELIVERY_GUILDS", "").split(",")
 
 
 def document(data):
@@ -29,7 +34,7 @@ class Applications:
 
     async def forms(self, *, published=True):
         condition = "AND published_key IS NOT NULL" if published else ""
-        return await self.db.fetch(f"""SELECT form_key,version,definition,published_key FROM application_forms
+        return await self.db.fetch(f"""SELECT form_key,version,definition,published_key,availability FROM application_forms
             WHERE guild_id=%s AND form_key IS NOT NULL {condition} ORDER BY version DESC""", (self.guild_id,))
 
     async def save_form(self, actor, key, form):
@@ -56,27 +61,29 @@ class Applications:
             if not form:
                 raise ValueError("This draft is unavailable.")
             key = form[0]["form_key"]
-            validate_form(json.loads(form[0]["definition"]))
-            rows(conn, "UPDATE application_forms SET published_key=NULL WHERE guild_id=%s AND published_key=%s",
+            ready_to_publish(validate_form(json.loads(form[0]["definition"])))
+            rows(conn, "UPDATE application_forms SET published_key=NULL,availability='superseded' WHERE guild_id=%s AND published_key=%s",
                  (self.guild_id, key))
-            rows(conn, "UPDATE application_forms SET published_key=%s WHERE guild_id=%s AND version=%s",
+            rows(conn, "UPDATE application_forms SET published_key=%s,availability='open' WHERE guild_id=%s AND version=%s",
                  (key, self.guild_id, version))
             self.audit(conn, actor, "form_publish", version)
 
         await self.db.transaction(operation)
 
-    async def pause(self, actor, version):
+    async def pause(self, actor, version, *, close=False):
         def operation(conn):
             self.lock(conn)
+            state = "closed" if close else "paused"
             with conn.cursor() as cursor:
-                cursor.execute("""UPDATE application_forms SET published_key=NULL WHERE guild_id=%s
-                    AND version=%s AND published_key IS NOT NULL""", (self.guild_id, version))
+                cursor.execute("""UPDATE application_forms SET published_key=NULL,availability=%s WHERE guild_id=%s
+                    AND version=%s AND (published_key IS NOT NULL OR (%s AND availability='paused'))""",
+                    (state, self.guild_id, version, close))
                 if cursor.rowcount != 1:
                     raise ValueError("The published form changed. Reopen the form menu.")
-            self.audit(conn, actor, "form_pause", version)
+            self.audit(conn, actor, "form_close" if close else "form_pause", version)
         await self.db.transaction(operation)
 
-    async def information(self, actor, identifier, message, *, staff=False):
+    async def information(self, actor, identifier, message, *, staff=False, roles=(), administrator=False):
         message = message.strip()
         if not 1 <= len(message) <= 1500:
             raise ValueError("Enter up to 1,500 characters.")
@@ -84,6 +91,10 @@ class Applications:
         upcoming = "information_requested" if staff else "submitted"
         def operation(conn):
             self.lock(conn)
+            if staff:
+                record = self.staff_record(conn, identifier, roles, administrator)
+                if json.loads(record["workflow"] or "{}").get("claimed_by") not in (None, actor) and not administrator:
+                    raise ValueError("This application is assigned to another reviewer.")
             clause = "" if staff else " AND discord_id=%s"
             params = (self.guild_id, identifier, previous) if staff else (self.guild_id, identifier, previous, actor)
             found = rows(conn, f"""SELECT answers FROM community_applications
@@ -99,6 +110,9 @@ class Applications:
             history.append({"kind": "request" if staff else "reply", "text": message})
             rows(conn, """UPDATE community_applications SET status=%s,answers=%s,edit_revision=edit_revision+1
                 WHERE guild_id=%s AND id=%s""", (upcoming, document(data), self.guild_id, identifier))
+            if staff:
+                rows(conn, """UPDATE community_applications SET workflow=JSON_REMOVE(COALESCE(workflow,'{}'),'$.notify_information_requested')
+                    WHERE guild_id=%s AND id=%s""", (self.guild_id, identifier))
             self.audit(conn, actor, "request_information" if staff else "provide_information", identifier)
         await self.db.transaction(operation)
 
@@ -112,12 +126,14 @@ class Applications:
         if form["verified"] and not rows(conn, "SELECT 1 FROM verified_minecraft_accounts WHERE discord_id=%s", (member_id,)):
             raise ValueError("Verify your Minecraft account first.")
 
-    async def start(self, member_id, name, version, *, is_member, role_ids=()):
+    async def start(self, member_id, name, version, *, is_member, role_ids=(), authorize=None):
         member_id = snowflake(member_id)
         if member_id >= SYNTHETIC_ID_START:
             raise ValueError("Use a valid Discord account.")
 
         def operation(conn):
+            if authorize:
+                authorize(conn)
             self.lock(conn)
             found = rows(conn, """SELECT form_key,definition FROM application_forms
                 WHERE guild_id=%s AND version=%s AND published_key IS NOT NULL""", (self.guild_id, version))
@@ -141,14 +157,25 @@ class Applications:
                 raise ValueError("The reapplication cooldown has not expired.")
             rows(conn, """INSERT IGNORE INTO players(discord_id,display_name) VALUES(%s,%s)""", (member_id, name[:255]))
             rows(conn, """INSERT IGNORE INTO guild_profiles(guild_id,discord_id) VALUES(%s,%s)""", (self.guild_id, member_id))
+            initial = {}
+            questions = {question["id"]: question for question in settings["questions"]}
+            gamertag = questions.get("gamertag")
+            if settings.get("autofill") and gamertag and gamertag["type"] in {"short", "long"} and "when" not in gamertag:
+                accounts = rows(conn, "SELECT gamertag FROM verified_minecraft_accounts WHERE discord_id=%s", (member_id,))
+                if accounts:
+                    try:
+                        initial["gamertag"] = answer_value(gamertag, accounts[0]["gamertag"])
+                    except ValueError:
+                        pass
             with conn.cursor() as cursor:
                 cursor.execute("""INSERT INTO community_applications(guild_id,form_version,discord_id,discord_name,
-                    answers,status) VALUES(%s,%s,%s,%s,'{}','draft')""", (self.guild_id, version, member_id, name[:255]))
+                    answers,status) VALUES(%s,%s,%s,%s,%s,'draft')""",
+                    (self.guild_id, version, member_id, name[:255], document(initial)))
                 return cursor.lastrowid
         return await self.db.transaction(operation)
 
     async def own(self, member_id):
-        return await self.db.fetch("""SELECT a.id,a.status,a.submitted_at,f.definition FROM community_applications a
+        return await self.db.fetch("""SELECT a.id,a.guild_id,a.status,a.submitted_at,f.form_key FROM community_applications a
             LEFT JOIN application_forms f ON f.guild_id=a.guild_id AND f.version=a.form_version
             WHERE a.guild_id=%s AND a.discord_id=%s ORDER BY id DESC LIMIT 100""", (self.guild_id, member_id))
 
@@ -162,7 +189,7 @@ class Applications:
     async def progress(self, member_id, identifier, revision, direction, value=None, *, is_member=True, role_ids=()):
         def operation(conn):
             self.lock(conn)
-            result = rows(conn, """SELECT a.answers,a.wizard_page,a.edit_revision,f.definition
+            result = rows(conn, """SELECT a.answers,a.wizard_page,a.edit_revision,f.definition,f.availability
                 FROM community_applications a JOIN application_forms f ON f.guild_id=a.guild_id AND f.version=a.form_version
                 WHERE a.guild_id=%s AND a.discord_id=%s AND a.id=%s AND a.status='draft' AND f.form_key IS NOT NULL FOR UPDATE""",
                 (self.guild_id, member_id, identifier))
@@ -173,6 +200,8 @@ class Applications:
             questions, answers = form["questions"], json.loads(state["answers"])
             index = state["wizard_page"]
             if direction == "submit":
+                if state["availability"] == "closed":
+                    raise ValueError("This form version is closed.")
                 self.eligible(conn, form, member_id, is_member, role_ids)
                 if index != len(questions) or any(q["required"] and visible(q, answers) and q["id"] not in answers
                                                    for q in questions):
@@ -182,9 +211,18 @@ class Applications:
                     key = question["id"]
                     if key in answers and visible(question, clean):
                         clean[key] = answer_value(question, answers[key])
-                rows(conn, """UPDATE community_applications SET status='submitted',answers=%s,submitted_at=UTC_TIMESTAMP(6),
-                    edit_revision=edit_revision+1 WHERE guild_id=%s AND id=%s""", (document(clean), self.guild_id, identifier))
+                auto = delivery_enabled(self.guild_id) and form.get("automation") == "accept_eligible"
+                status = "accepted" if auto else "submitted"
+                workflow = {"delivery_requested": delivery_enabled(self.guild_id)}
+                if auto:
+                    workflow["onboarding"] = "pending"
+                rows(conn, """UPDATE community_applications SET status=%s,answers=%s,submitted_at=UTC_TIMESTAMP(6),
+                    reviewed_at=IF(%s,UTC_TIMESTAMP(6),NULL),workflow=%s,
+                    edit_revision=edit_revision+1 WHERE guild_id=%s AND id=%s""",
+                    (status, auto, document(workflow), self.guild_id, identifier))
                 self.audit(conn, member_id, "submit", identifier)
+                if auto:
+                    self.audit(conn, None, "auto_accept", identifier)
                 return
             if direction in {"answer", "skip"}:
                 if index >= len(questions) or not visible(questions[index], answers):
@@ -210,8 +248,11 @@ class Applications:
                 (document(answers), max(0, index), self.guild_id, identifier))
         await self.db.transaction(operation)
 
-    async def change_status(self, actor, identifier, before, after, *, staff=False):
-        transitions = {("submitted","accepted"), ("submitted","declined"), ("submitted","information_requested")} if staff else {
+    async def change_status(self, actor, identifier, before, after, *, staff=False, reason="", roles=(), administrator=False):
+        transitions = {
+            ("submitted", "accepted"), ("submitted", "declined"), ("information_requested", "accepted"),
+            ("information_requested", "declined"), ("declined", "submitted"),
+        } if staff else {
             ("draft","discarded"), ("submitted","withdrawn"), ("information_requested","withdrawn"),
         }
         if (before, after) not in transitions:
@@ -221,12 +262,85 @@ class Applications:
             self.lock(conn)
             actor_filter = "" if staff else " AND discord_id=%s"
             values = (self.guild_id, identifier, before) if staff else (self.guild_id, identifier, before, actor)
-            with conn.cursor() as cursor:
-                cursor.execute(f"""UPDATE community_applications SET status=%s,reviewed_by=%s,reviewed_at=UTC_TIMESTAMP(6)
-                    WHERE guild_id=%s AND id=%s AND status=%s{actor_filter}""", (after, actor if staff else None, *values))
-                if cursor.rowcount != 1:
+            if staff:
+                record = self.staff_record(conn, identifier, roles, administrator)
+                if record["status"] != before:
                     raise ValueError("Another action already changed this application.")
+                workflow = json.loads(record["workflow"] or "{}")
+                if workflow.get("claimed_by") not in (None, actor) and not administrator:
+                    raise ValueError("This application is assigned to another reviewer.")
+                if after == "accepted":
+                    workflow["onboarding"] = "pending"
+                workflow["delivery_requested"] = delivery_enabled(self.guild_id)
+                if after == "submitted":
+                    self.check_reopen(conn, record)
+                    workflow.pop("notify_declined", None)
+                workflow.setdefault("decisions", []).append({"actor": actor, "status": after, "reason": reason[:1500],
+                    "at": datetime.now(timezone.utc).isoformat()})
+                rows(conn, """UPDATE community_applications SET workflow=%s,status=%s,reviewed_by=%s,
+                    reviewed_at=UTC_TIMESTAMP(6),edit_revision=edit_revision+1 WHERE guild_id=%s AND id=%s""",
+                    (document(workflow), after, actor, self.guild_id, identifier))
+            else:
+                with conn.cursor() as cursor:
+                    cursor.execute(f"""UPDATE community_applications SET status=%s,reviewed_at=UTC_TIMESTAMP(6),
+                        edit_revision=edit_revision+1 WHERE guild_id=%s AND id=%s AND status=%s{actor_filter}""", (after, *values))
+                    if cursor.rowcount != 1:
+                        raise ValueError("Another action already changed this application.")
             self.audit(conn, actor, after, identifier)
+        await self.db.transaction(operation)
+
+    def staff_record(self, conn, identifier, roles, administrator):
+        found = rows(conn, """SELECT a.*,f.definition,f.form_key FROM community_applications a
+            LEFT JOIN application_forms f ON f.guild_id=a.guild_id AND f.version=a.form_version
+            WHERE a.guild_id=%s AND a.id=%s FOR UPDATE""", (self.guild_id, identifier))
+        if not found:
+            raise ValueError("Application unavailable.")
+        record = found[0]
+        form = json.loads(record["definition"] or "{}")
+        allowed = form.get("reviewer_roles", ())
+        if not administrator and allowed and not set(allowed).intersection(roles):
+            raise ValueError("You are not a reviewer for this form.")
+        return record
+
+    def check_reopen(self, conn, record):
+        if rows(conn, """SELECT a.id FROM community_applications a JOIN application_forms f
+            ON f.guild_id=a.guild_id AND f.version=a.form_version
+            WHERE a.guild_id=%s AND a.discord_id=%s AND f.form_key=%s AND a.id<>%s
+            AND a.status IN ('draft','submitted','information_requested')""",
+            (self.guild_id, record["discord_id"], record["form_key"], record["id"])):
+            raise ValueError("This applicant already has an active application for the form.")
+
+    async def manage_review(self, actor, identifier, action, value, *, roles, administrator):
+        def operation(conn):
+            self.lock(conn)
+            record = self.staff_record(conn, identifier, roles, administrator)
+            workflow = json.loads(record["workflow"] or "{}")
+            assigned = workflow.get("claimed_by")
+            if action in {"claim", "release", "assign"}:
+                if action == "assign" and not administrator:
+                    raise ValueError("Administrator access is required to assign a reviewer.")
+                if assigned not in (None, actor) and not administrator:
+                    raise ValueError("This application is assigned to another reviewer.")
+                if action == "release":
+                    workflow.pop("claimed_by", None)
+                else:
+                    workflow["claimed_by"] = value if action == "assign" else actor
+            elif action == "note":
+                notes = workflow.setdefault("notes", [])
+                if len(notes) >= 50 or not 1 <= len(value.strip()) <= 1500:
+                    raise ValueError("Private notes are limited to 50 entries of up to 1,500 characters.")
+                notes.append({"actor": actor, "text": value.strip(), "at": datetime.now(timezone.utc).isoformat()})
+            elif action == "deliver":
+                if not administrator or not delivery_enabled(self.guild_id):
+                    raise ValueError("Application delivery is held for this Beta community.")
+                if record["status"] not in {"submitted", "accepted", "declined", "information_requested"} or not record["form_key"]:
+                    raise ValueError("This application does not support delivery.")
+                workflow["delivery_requested"] = True
+            else:
+                raise ValueError("Unknown review action.")
+            rows(conn, "UPDATE community_applications SET workflow=%s WHERE guild_id=%s AND id=%s",
+                 (document(workflow), self.guild_id, identifier))
+            self.audit(conn, actor, action, identifier)
         await self.db.transaction(operation)
 
     def audit(self, conn, actor, action, identifier):

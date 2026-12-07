@@ -77,6 +77,18 @@ class GuidedSetting(CoreGuildConfigPanel):
 
 
 async def feature_inputs(wizard, interaction, repository, field):
+    if field and field.startswith("application:"):
+        from utils.community.application_commands import repo
+        from utils.community.application_settings import FORM_SETTINGS, choose_setting_form
+
+        key = field.split(":", 1)[1]
+        async def edit(clicked):
+            await choose_setting_form(clicked, key, dict(FORM_SETTINGS)[key])
+        wizard.add_item(PanelButton("Edit setting", edit, row=3))
+        current = {}
+        for row in await repo(interaction).forms(published=False):
+            current.setdefault(row["form_key"], json.loads(row["definition"]).get(key))
+        return "\n".join(f"{name}: {value}" for name, value in current.items()) or None
     if field == "community_tools":
         async def open_tools(clicked):
             await open_community_tools(clicked, wizard.module)

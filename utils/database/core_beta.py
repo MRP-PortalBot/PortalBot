@@ -203,6 +203,8 @@ class CoreBetaDatabase:
             if community not in version:
                 for statement in phase6.DDL:
                     rows(connection, statement)
+            for statement in phase6.APPLICATION_DDL:
+                rows(connection, statement)
             for table, names in phase6.COLUMNS.items():
                 found = rows(connection, """SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS
                    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s""", (table,))

@@ -1,19 +1,29 @@
 """Administration for the shared Beta application records."""
 import asyncio
+import io
 import json
 
 import discord
 
 from utils.database.core_configuration import CoreConfiguration
-from utils.minecraft.admin import ConfirmOperation, PagedSelection, ScopedAdminView
+from utils.minecraft.admin import AdminForm, ConfirmOperation, PagedSelection, ScopedAdminView
 from .application_commands import repo, available
+from .application_delivery import deliver
 
 
-async def review_allowed(interaction):
+def reviewer(interaction):
+    return {"roles": {role.id for role in getattr(interaction.user, "roles", ())},
+            "administrator": interaction.permissions.administrator}
+
+
+async def review_allowed(interaction, definition=None):
     if not await available(interaction):
         return False
     if interaction.permissions.administrator:
         return True
+    configured = json.loads(definition or "{}").get("reviewer_roles", ())
+    if configured:
+        return bool(set(configured) & reviewer(interaction)["roles"])
     return await CoreConfiguration(interaction.client.core_database).delegated_role(
         interaction.guild_id, "applications", [role.id for role in interaction.user.roles if not role.managed])
 
@@ -45,6 +55,49 @@ class FormUpload(discord.ui.Modal, title="Import application form"):
 
 
 class ApplicationAdmin(ScopedAdminView):
+    @discord.ui.button(label="Module availability")
+    async def availability(self, interaction, button):
+        repository = CoreConfiguration(interaction.client.core_database)
+        current = await repository.guild(interaction.guild_id)
+        if current is None:
+            await interaction.response.send_message("Complete guild setup first.", ephemeral=True)
+            return
+        enabled = current.module_enabled("applications")
+        async def apply_change(confirmed):
+            await confirmed.response.defer()
+            current = await repository.guild(confirmed.guild_id)
+            if current is None or current.module_enabled("applications") != enabled:
+                await confirmed.edit_original_response(content="The module state changed. Reopen Manage Settings.", view=None)
+                return
+            await repository.set_setting(confirmed.guild_id, confirmed.user.id, "modules", "applications", not enabled)
+            await confirmed.edit_original_response(content="Applications paused." if enabled else "Applications enabled.", view=None)
+        action = "Pause" if enabled else "Enable"
+        await interaction.response.edit_message(content=f"{action} the Applications module?",
+                                                 view=ConfirmOperation(interaction, apply_change))
+
+    @discord.ui.button(label="Default reviewer roles")
+    async def roles(self, interaction, button):
+        repository = CoreConfiguration(interaction.client.core_database)
+        current = await repository.role_grants(interaction.guild_id, "applications")
+        view = ScopedAdminView(interaction)
+        select = discord.ui.RoleSelect(placeholder="Choose application reviewers", min_values=0, max_values=25,
+            default_values=[role for identifier in current[:25] if (role := interaction.guild.get_role(identifier)) is not None])
+        async def save(selected):
+            if any(role.managed or role.is_default() for role in select.values):
+                await selected.response.send_message("Choose unmanaged reviewer roles.", ephemeral=True)
+                return
+            await selected.response.defer()
+            await repository.set_role_grants(selected.guild_id, selected.user.id, "applications", [role.id for role in select.values])
+            await selected.edit_original_response(content="Default reviewer roles saved.", view=ApplicationAdmin(selected))
+        select.callback = save
+        view.add_item(select)
+        await interaction.response.edit_message(content="Set default reviewer roles for forms without reviewer overrides.", view=view)
+
+    @discord.ui.button(label="Edit form settings")
+    async def settings(self, interaction, button):
+        from .application_settings import settings_menu
+        await settings_menu(interaction)
+
     @discord.ui.button(label="Upload form draft")
     async def upload(self, interaction, button):
         await interaction.response.send_modal(FormUpload(self))
@@ -72,98 +125,194 @@ class ApplicationAdmin(ScopedAdminView):
             return
 
         async def choose(clicked, row):
+            from .application_settings import ApplicationPanelButton
+            from utils.database.core_configuration import BETA_TEST_CHANNELS, MRP_TEST_GUILD
+
             form = json.loads(row["definition"])
             description = "\n".join(f'{q["type"]} · {q["prompt"][:95]}' for q in form["questions"])[:3800]
             async def activate(confirmed):
                 await confirmed.response.defer()
-                if row["published_key"]:
-                    await repo(confirmed).pause(confirmed.user.id, row["version"])
-                    notice = "Form paused. Existing drafts remain available."
-                else:
-                    await repo(confirmed).publish(confirmed.user.id, row["version"])
-                    notice = "Form published. Existing applications retain their original version."
+                try:
+                    if row["published_key"]:
+                        await repo(confirmed).pause(confirmed.user.id, row["version"])
+                        notice = "Form paused. Existing drafts remain available."
+                    else:
+                        await repo(confirmed).publish(confirmed.user.id, row["version"])
+                        notice = "Form published. Existing applications retain their original version."
+                except ValueError as error:
+                    notice = str(error)
                 await confirmed.edit_original_response(content=notice, embed=None, view=None)
 
-            verb = "pausing" if row["published_key"] else "publishing"
-            await clicked.response.edit_message(content=f'Confirm {verb} version {row["version"]}?',
+            view = ScopedAdminView(clicked)
+            toggle = discord.ui.Button(label="Pause" if row["published_key"] else "Publish")
+            async def confirm_toggle(selected):
+                await selected.response.edit_message(content="Confirm the form availability change?",
+                                                     view=ConfirmOperation(selected, activate))
+            toggle.callback = confirm_toggle
+            view.add_item(toggle)
+            if row["published_key"] or row["availability"] == "paused":
+                close = discord.ui.Button(label="Close form", style=discord.ButtonStyle.danger)
+                async def confirm_close(selected):
+                    async def finish(confirmed):
+                        await confirmed.response.defer()
+                        try:
+                            await repo(confirmed).pause(confirmed.user.id, row["version"], close=True)
+                            notice = "Form closed. Existing records are available in /applications."
+                        except ValueError as error:
+                            notice = str(error)
+                        await confirmed.edit_original_response(content=notice, view=None, embed=None)
+                    await selected.response.edit_message(content="Close this version to new and in-progress applications?",
+                                                         view=ConfirmOperation(selected, finish))
+                close.callback = confirm_close
+                view.add_item(close)
+            export = discord.ui.Button(label="Export JSON")
+            async def download(selected):
+                with discord.File(io.BytesIO(json.dumps(form, indent=2, ensure_ascii=False).encode()), "application-form.json") as file:
+                    await selected.response.send_message(file=file, ephemeral=True)
+            export.callback = download
+            view.add_item(export)
+            duplicate = discord.ui.Button(label="Duplicate as draft")
+            async def duplicate_form(selected):
+                async def save(submitted, key):
+                    version = await repo(submitted).save_form(submitted.user.id, key, form)
+                    await submitted.edit_original_response(content=f"Copied to draft v{version}.")
+                await selected.response.send_modal(AdminForm(view, "Duplicate application form", [("New form key", True, None)], save))
+            duplicate.callback = duplicate_form
+            view.add_item(duplicate)
+            if row["published_key"] and clicked.guild_id != MRP_TEST_GUILD:
+                panel = discord.ui.Button(label="Publish panel")
+                async def confirm_panel(selected):
+                    async def post(confirmed):
+                        await confirmed.response.defer()
+                        channel = confirmed.guild.get_channel(BETA_TEST_CHANNELS[confirmed.guild_id])
+                        active = await repo(confirmed).forms()
+                        if not isinstance(channel, discord.TextChannel) or row["form_key"] not in {item["form_key"] for item in active}:
+                            await confirmed.edit_original_response(content="The approved channel or open form is unavailable.")
+                            return
+                        persistent = discord.ui.View(timeout=None)
+                        persistent.add_item(ApplicationPanelButton(confirmed.guild_id, row["form_key"]))
+                        await channel.send(embed=discord.Embed(title=form["name"], description=form["description"],
+                                                               color=form.get("color")), view=persistent,
+                                           allowed_mentions=discord.AllowedMentions.none())
+                        await confirmed.edit_original_response(content="Application panel published.", view=None, embed=None)
+                    await selected.response.edit_message(content="Publish this panel in the approved Beta test channel?",
+                                                         view=ConfirmOperation(selected, post))
+                panel.callback = confirm_panel
+                view.add_item(panel)
+            await clicked.response.edit_message(content=f'Manage version {row["version"]}.',
                 embed=discord.Embed(title=form["name"], description=description),
-                view=ConfirmOperation(clicked, activate), allowed_mentions=discord.AllowedMentions.none())
+                view=view, allowed_mentions=discord.AllowedMentions.none())
 
-        entries = [(f'{row["form_key"]} · v{row["version"]} · {"Published" if row["published_key"] else "Draft"}', row) for row in forms]
+        entries = [(f'{row["form_key"]} · v{row["version"]} · {row["availability"] or ("Open" if row["published_key"] else "Draft")}', row)
+                   for row in forms]
         await interaction.edit_original_response(content="Choose a version to preview.", view=PagedSelection(interaction, entries, choose))
 
 
-async def review(interaction: discord.Interaction):
+async def review(interaction: discord.Interaction, applicant: discord.User | None = None, status: str = ""):
     await interaction.response.defer(ephemeral=True, thinking=True)
-    if not await review_allowed(interaction):
+    if not await available(interaction):
         await interaction.edit_original_response(content="Application reviewer access is required.")
         return
-    results = await interaction.client.core_database.fetch("""SELECT id,discord_name,answers,status
-        FROM community_applications WHERE guild_id=%s AND status='submitted'
-        ORDER BY submitted_at,id LIMIT 100""", (interaction.guild_id,))
+    results = await interaction.client.core_database.fetch("""SELECT a.id,a.discord_name,a.answers,a.status,a.workflow,f.definition
+        FROM community_applications a LEFT JOIN application_forms f ON f.guild_id=a.guild_id AND f.version=a.form_version
+        WHERE a.guild_id=%s AND a.status NOT IN ('draft','discarded')
+          AND (%s='' OR a.status=%s) AND (%s IS NULL OR a.discord_id=%s)
+        ORDER BY a.status IN ('submitted','information_requested') DESC,a.submitted_at DESC,a.id DESC LIMIT 100""",
+        (interaction.guild_id, status, status, applicant.id if applicant else None, applicant.id if applicant else None))
+    results = [row for row in results if await review_allowed(interaction, row["definition"])]
     if not results:
-        await interaction.edit_original_response(content="The submission queue is empty.")
+        await interaction.edit_original_response(content="No applications match your filters and reviewer access.")
         return
 
     class StaffSelection(PagedSelection):
         async def interaction_check(self, clicked):
-            if (clicked.guild_id, clicked.user.id) == (self.guild_id, self.actor) and await review_allowed(clicked):
+            if (clicked.guild_id, clicked.user.id) == (self.guild_id, self.actor) and await available(clicked):
                 return True
             await clicked.response.send_message("Application reviewer access is required.", ephemeral=True)
             return False
 
     async def choose(clicked, row):
-        view = discord.ui.View(timeout=180)
+        class Reviewer(discord.ui.View):
+            async def interaction_check(self, submitted):
+                if ((submitted.guild_id, submitted.user.id) == (interaction.guild_id, interaction.user.id)
+                        and await review_allowed(submitted, row["definition"])):
+                    return True
+                await submitted.response.send_message("Application reviewer access is required.", ephemeral=True)
+                return False
 
-        def add_decision(label, target):
+        view = Reviewer(timeout=180)
+        if not await view.interaction_check(clicked):
+            return
+
+        def add_action(label, action, field=None):
             button = discord.ui.Button(label=label)
-            async def decision(confirmed):
-                if ((confirmed.guild_id, confirmed.user.id) != (interaction.guild_id, interaction.user.id)
-                        or not await review_allowed(confirmed)):
-                    await confirmed.response.send_message("Application reviewer access is required.", ephemeral=True)
-                    return
-                await confirmed.response.defer()
+
+            async def perform(submitted, value=""):
+                repository = repo(submitted)
+                actor = submitted.user.id
                 try:
-                    await repo(confirmed).change_status(confirmed.user.id, row["id"], "submitted", target, staff=True)
-                except ValueError as error:
-                    await confirmed.edit_original_response(content=str(error), view=None, embed=None)
+                    if action == "deliver" and value != "DELIVER":
+                        raise ValueError("Type DELIVER to confirm.")
+                    if action in {"accepted", "declined", "submitted"}:
+                        await repository.change_status(actor, row["id"], row["status"], action,
+                                                       staff=True, reason=value, **reviewer(submitted))
+                    elif action == "information":
+                        await repository.information(actor, row["id"], value, staff=True, **reviewer(submitted))
+                    else:
+                        if action == "assign":
+                            if not value.isdecimal() or not 0 < int(value) < 2**64:
+                                raise ValueError("Enter the community member's Discord ID.")
+                            member = await submitted.guild.fetch_member(int(value))
+                            allowed = json.loads(row["definition"] or "{}").get("reviewer_roles", ())
+                            if allowed and not member.guild_permissions.administrator and not (
+                                    set(allowed) & {role.id for role in member.roles}):
+                                raise ValueError("That member is not eligible to review this form.")
+                            if not allowed and not member.guild_permissions.administrator and not await CoreConfiguration(
+                                    submitted.client.core_database).delegated_role(submitted.guild_id, "applications",
+                                    [role.id for role in member.roles if not role.managed]):
+                                raise ValueError("That member is not an application reviewer.")
+                            value = member.id
+                        await repository.manage_review(actor, row["id"], action, value, **reviewer(submitted))
+                    if action in {"accepted", "declined", "information", "deliver"}:
+                        await deliver(submitted.client, repository, row["id"])
+                except (ValueError, discord.HTTPException) as error:
+                    await submitted.edit_original_response(content=str(error)[:1000])
                     return
-                await confirmed.edit_original_response(content=f'Application #{row["id"]} {target}.', view=None, embed=None)
-            button.callback = decision
+                await submitted.edit_original_response(content=f'Application #{row["id"]} updated. Reopen the queue to refresh.',
+                                                        view=None, attachments=[])
+
+            async def invoke(selected):
+                if field:
+                    await selected.response.send_modal(AdminForm(view, label, [field], perform))
+                else:
+                    await selected.response.defer()
+                    await perform(selected)
+            button.callback = invoke
             view.add_item(button)
 
-        add_decision("Accept", "accepted")
-        add_decision("Decline", "declined")
-        request = discord.ui.Button(label="Request information")
-        async def prompt(selected):
-            if ((selected.guild_id, selected.user.id) != (interaction.guild_id, interaction.user.id)
-                    or not await review_allowed(selected)):
-                await selected.response.send_message("Application reviewer access is required.", ephemeral=True)
-                return
-            class Reviewer:
-                async def interaction_check(self, submitted):
-                    if ((submitted.guild_id, submitted.user.id) == (interaction.guild_id, interaction.user.id)
-                            and await review_allowed(submitted)):
-                        return True
-                    await submitted.response.send_message("Application reviewer access is required.", ephemeral=True)
-                    return False
-
-            async def send(submitted, message):
-                await repo(submitted).information(submitted.user.id, row["id"], message, staff=True)
-                await submitted.edit_original_response(content="Information requested in the applicant’s dashboard.")
-            from utils.minecraft.admin import AdminForm
-
-            await selected.response.send_modal(AdminForm(Reviewer(), "Request information", [("Request", True, None)], send))
-        request.callback = prompt
-        view.add_item(request)
-        payload = json.dumps(json.loads(row["answers"] or "{}"), indent=2, ensure_ascii=False)
-        import io
-        attachment = discord.File(io.BytesIO(payload.encode()), "application-responses.json")
-        try:
+        if row["status"] in {"submitted", "information_requested"}:
+            add_action("Accept", "accepted", ("Decision reason", False, None))
+            add_action("Decline", "declined", ("Decision reason", False, None))
+            if row["status"] == "submitted":
+                add_action("Request information", "information", ("Request", True, None))
+        elif row["status"] == "declined":
+            add_action("Reopen", "submitted", ("Reopen reason", True, None))
+        add_action("Private note", "note", ("Note", True, None))
+        add_action("Claim", "claim")
+        add_action("Release", "release")
+        if clicked.permissions.administrator:
+            add_action("Assign reviewer", "assign", ("Reviewer Discord ID", True, None))
+            add_action("Run delivery", "deliver", ("Confirm by typing DELIVER", True, None))
+        workflow = json.loads(row["workflow"] or "{}")
+        if "invite" in workflow:
+            workflow["invite"].pop("url", None)
+        definition = json.loads(row["definition"] or "{}")
+        payload = json.dumps({"questions": {question["id"]: question["prompt"] for question in definition.get("questions", ())},
+                              "responses": json.loads(row["answers"] or "{}"), "review": workflow},
+                             indent=2, ensure_ascii=False)
+        with discord.File(io.BytesIO(payload.encode()), "application-review.json") as attachment:
             await clicked.response.edit_message(content=f'Application #{row["id"]} · Confirm a staff decision.',
                                                 attachments=[attachment], view=view, allowed_mentions=discord.AllowedMentions.none())
-        finally:
-            attachment.close()
 
-    options = [(f'#{row["id"]} · {row["discord_name"] or "Applicant"}', row) for row in results]
-    await interaction.edit_original_response(content="Select a submitted application.", view=StaffSelection(interaction, options, choose))
+    options = [(f'#{row["id"]} · {row["discord_name"] or "Applicant"} · {row["status"]}', row) for row in results]
+    await interaction.edit_original_response(content="Select an application to review.", view=StaffSelection(interaction, options, choose))

@@ -7,6 +7,7 @@ from discord import app_commands
 
 from utils.database.configuration_progress import ConfigurationProgress
 from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
+from utils.community.application_settings import FORM_SETTINGS
 from .__bm_views import CoreGuildConfigPanel, PanelButton, PanelSelect
 from .wizard_inputs import GuidedSetting, feature_inputs
 
@@ -101,6 +102,8 @@ MODULES = {
     "applications": ("Applications", "applications", (
         Step("Application reviewers", "Delegate private review access.", "Permissions", "applications"),
         Step("Application forms", "Create and publish versioned form drafts.", field="community_tools"),
+        *(Step(label, "Edit this setting on the latest draft of a selected form.", field=f"application:{field}")
+          for field, label in FORM_SETTINGS),
     )),
     "guides": ("Guides", "guides", (
         Step("Guide staff", "Choose staff for this module.", "Permissions", "guides"),
@@ -277,8 +280,11 @@ class Wizard(discord.ui.View):
         self.progress, self.state, self.module = progress, state, module
         self.name, _, self.steps = MODULES[module]
         self.index = min(state["current_step"], len(self.steps))
-        self.add_item(PanelSelect(self, [(str(index), step.name) for index, step in enumerate(self.steps)]
-                                  + [(str(len(self.steps)), "Review")],
+        targets = [(str(index), step.name) for index, step in enumerate(self.steps)]
+        if len(targets) > 24:
+            start = max(0, min(self.index - 12, len(targets) - 24))
+            targets = targets[start:start + 24]
+        self.add_item(PanelSelect(self, targets + [(str(len(self.steps)), "Review")],
                                   "Jump to step", self.jump, selected=str(self.index)))
         self.back.disabled = self.index == 0
         self.next.disabled = self.index == len(self.steps)

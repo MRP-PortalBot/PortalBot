@@ -11,3 +11,10 @@ DDL = (
 DIGEST = sha256("\n".join(DDL).encode()).hexdigest()
 COLUMNS = {"application_forms": {"form_key", "published_key"},
            "community_applications": {"wizard_page", "edit_revision"}}
+
+# Idempotent extensions to schema 3. The recorded schema 3 checksum stays valid.
+APPLICATION_DDL = (
+    "ALTER TABLE application_forms ADD COLUMN IF NOT EXISTS availability VARCHAR(16) NULL",
+    "ALTER TABLE community_applications ADD COLUMN IF NOT EXISTS workflow JSON NULL",
+    "ALTER TABLE realm_listing_operators ADD COLUMN IF NOT EXISTS application_route JSON NULL",
+)

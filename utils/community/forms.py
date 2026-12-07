@@ -63,9 +63,58 @@ def validate_form(value):
         raise ValueError("An eligibility role cannot be both required and excluded.")
     if membership == "nonmember" and roles["required_roles"]:
         raise ValueError("A nonmember application cannot require a community role.")
+    for field in ("reviewer_roles", "award_roles", "remove_roles"):
+        ids = value.get(field, [])
+        if not isinstance(ids, list) or len(ids) > 25 or any(
+                type(role) is not int or not 0 < role < 2**64 for role in ids):
+            raise ValueError(f"Use up to 25 Discord role IDs for {field.replace('_', ' ')}.")
+        roles[field] = sorted(set(ids))
+    if set(roles["award_roles"]) & set(roles["remove_roles"]):
+        raise ValueError("An onboarding role cannot be both awarded and removed.")
+    options = {}
+    for field, choices, default in (
+        ("automation", ("manual", "accept_eligible"), "manual"),
+        ("invite_mode", ("none", "existing", "generated"), "none"),
+    ):
+        options[field] = value.get(field, default)
+        if options[field] not in choices:
+            raise ValueError(f"Choose {' or '.join(choices)} for {field.replace('_', ' ')}.")
+    for field in ("review_channel", "invite_channel"):
+        channel = value.get(field)
+        if channel is not None and (type(channel) is not int or not 0 < channel < 2**64):
+            raise ValueError(f"Set a numeric Discord channel ID for {field.replace('_', ' ')}.")
+        options[field] = channel
+    invite = value.get("invite_url", "")
+    if not isinstance(invite, str) or (invite and not re.fullmatch(r"https://(?:discord\.gg/|discord\.com/invite/)[A-Za-z0-9-]{2,32}", invite)):
+        raise ValueError("Use an HTTPS Discord invitation URL.")
+    options["invite_url"] = invite
+    color = value.get("color")
+    if color is not None and (type(color) is not int or not 0 <= color <= 0xFFFFFF):
+        raise ValueError("Set a decimal RGB color between 0 and 16777215.")
+    options["color"] = color
+    options["autofill"] = value.get("autofill") is True
+    for field, minimum, maximum, default in (
+        ("invite_seconds", 60, 604800, 86400), ("invite_uses", 1, 100, 1),
+    ):
+        number = value.get(field, default)
+        if type(number) is not int or not minimum <= number <= maximum:
+            raise ValueError(f"{field.replace('_', ' ').title()} must be between {minimum} and {maximum}.")
+        options[field] = number
+    for field in ("submitted_message", "accepted_message", "declined_message", "information_message"):
+        template = value.get(field, "")
+        if not isinstance(template, str) or len(template) > 1000:
+            raise ValueError("Notification templates may use up to 1,000 characters.")
+        options[field] = template
     return {"name": title.strip(), "description": description, "questions": questions,
             "membership": membership, "verified": value.get("verified") is True, "cooldown_hours": cooldown,
-            **roles}
+            **roles, **options}
+
+
+def ready_to_publish(form):
+    if form["invite_mode"] == "existing" and not form["invite_url"]:
+        raise ValueError("Set an existing invitation URL before publishing.")
+    if form["invite_mode"] == "generated" and not form["invite_channel"]:
+        raise ValueError("Set an invitation channel before publishing.")
 
 
 def visible(question, answers):

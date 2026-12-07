@@ -1,4 +1,5 @@
 """Discord workflow for Core community applications."""
+import io
 import json
 
 import discord
@@ -10,28 +11,52 @@ from .applications import Applications
 from .forms import visible
 
 
-def repo(interaction):
-    return Applications(interaction.client.core_database, interaction.guild_id)
+def repo(interaction, guild=None):
+    return Applications(interaction.client.core_database, interaction.guild_id if guild is None else guild)
 
 
-async def available(interaction):
+async def available(interaction, destination=None):
+    guild = interaction.guild_id if destination is None else destination
     return (interaction.guild_id in BETA_TEST_CHANNELS
-            and await interaction.client.core_module_enabled(interaction.guild_id, "applications"))
+            and (interaction.guild_id != MRP_TEST_GUILD or interaction.channel_id == BETA_TEST_CHANNELS[MRP_TEST_GUILD])
+            and await interaction.client.core_module_enabled(guild, "applications"))
+
+
+async def membership(interaction, guild_id):
+    if guild_id == interaction.guild_id and isinstance(interaction.user, discord.Member):
+        member = interaction.user
+    else:
+        guild = interaction.client.get_guild(guild_id)
+        if guild is None:
+            raise ValueError("PortalBot is unavailable in that community.")
+        try:
+            member = await guild.fetch_member(interaction.user.id)
+        except discord.NotFound:
+            member = None
+        except discord.HTTPException:
+            raise ValueError("Community membership could not be verified. Try again shortly.") from None
+    return {"is_member": member is not None, "role_ids": [role.id for role in member.roles] if member else []}
 
 
 class PersonalChoice(PagedSelection):
+    def __init__(self, interaction, entries, callback, destination=None, *, dashboard=False):
+        super().__init__(interaction, entries, callback)
+        self.destination, self.dashboard = destination, dashboard
+
     async def interaction_check(self, interaction):
-        if (interaction.guild_id, interaction.user.id) == (self.guild_id, self.actor) and await available(interaction):
+        if ((interaction.guild_id, interaction.user.id) == (self.guild_id, self.actor)
+                and (self.dashboard or await available(interaction, self.destination))):
             return True
         await interaction.response.send_message("This application menu is unavailable.", ephemeral=True)
         return False
 
 
 class ApplicantView(discord.ui.View):
-    def __init__(self, interaction, state):
+    def __init__(self, interaction, state, destination):
         super().__init__(timeout=300)
         self.actor, self.guild = interaction.user.id, interaction.guild_id
         self.state = state
+        self.destination = destination
         self.form = json.loads(state["definition"])
         self.answers = json.loads(state["answers"])
         self.index = state["wizard_page"]
@@ -63,7 +88,7 @@ class ApplicantView(discord.ui.View):
 
     def embed(self):
         if self.question:
-            embed = discord.Embed(title=self.form["name"], description=self.question["prompt"])
+            embed = discord.Embed(title=self.form["name"], description=self.question["prompt"], color=self.form.get("color"))
             embed.set_footer(text=f"Page {self.index + 1} of {len(self.form['questions'])}")
             return embed
         lines = []
@@ -74,25 +99,26 @@ class ApplicantView(discord.ui.View):
         return discord.Embed(title=f"{self.form['name']} · Review"[:256], description="\n".join(lines)[:3999] or "Ready to submit.")
 
     async def interaction_check(self, interaction):
-        if (interaction.guild_id, interaction.user.id) == (self.guild, self.actor) and await available(interaction):
+        if (interaction.guild_id, interaction.user.id) == (self.guild, self.actor) and await available(interaction, self.destination):
             return True
         await interaction.response.send_message("This application is unavailable.", ephemeral=True)
         return False
 
     async def change(self, interaction, direction, value=None):
         await interaction.response.defer()
-        repository = repo(interaction)
+        repository = repo(interaction, self.destination)
         try:
-            member = interaction.user
+            eligibility = await membership(interaction, self.destination) if direction == "submit" else {}
             await repository.progress(
                 self.actor, self.state["id"], self.state["edit_revision"], direction, value,
-                is_member=isinstance(member, discord.Member),
-                role_ids=[role.id for role in getattr(member, "roles", ())],
+                **eligibility,
             )
             if direction == "submit":
+                from .application_delivery import deliver
+                await deliver(interaction.client, repository, self.state["id"])
                 await interaction.edit_original_response(content="Application submitted. Check /applications for updates.", embed=None, view=None)
             else:
-                await show_draft(interaction, self.state["id"])
+                await show_draft(interaction, self.state["id"], self.destination)
         except ValueError as error:
             await interaction.followup.send(str(error), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
@@ -135,12 +161,12 @@ class AnswerModal(discord.ui.Modal, title="Application answer"):
             await self.view.change(interaction, "answer", self.answer.value)
 
 
-async def show_draft(interaction, identifier):
-    state = await repo(interaction).draft(interaction.user.id, identifier)
+async def show_draft(interaction, identifier, destination):
+    state = await repo(interaction, destination).draft(interaction.user.id, identifier)
     if state is None:
         await interaction.edit_original_response(content="This draft is unavailable.", embed=None, view=None)
         return
-    view = ApplicantView(interaction, state)
+    view = ApplicantView(interaction, state, destination)
     await interaction.edit_original_response(content=None, embed=view.embed(), view=view,
                                              allowed_mentions=discord.AllowedMentions.none())
 
@@ -148,11 +174,34 @@ async def show_draft(interaction, identifier):
 @app_commands.guild_only()
 async def apply(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True, thinking=True)
-    if not await available(interaction) or interaction.guild_id == MRP_TEST_GUILD:
+    await open_forms(interaction)
+
+
+async def open_forms(interaction, form_key=None):
+    from .application_realms import authorize_start, channel_route, realm_channel
+
+    destination = interaction.guild_id
+    authorization = None
+    if destination == MRP_TEST_GUILD or await realm_channel(interaction):
+        route = await channel_route(interaction) or {}
+        mode = route.get("mode")
+        if mode != "linked" or not route.get("approved"):
+            message = route.get("message") if mode in {"instructions", "closed"} else None
+            if message:
+                title = "Realm application instructions" if mode == "instructions" else "Realm applications are closed"
+                await interaction.edit_original_response(embed=discord.Embed(title=title, description=message),
+                                                         allowed_mentions=discord.AllowedMentions.none())
+            else:
+                await interaction.edit_original_response(content="No community application is available in this channel.")
+            return
+        destination, form_key = route["guild"], route["form"]
+        def authorization(conn):
+            authorize_start(conn, interaction.channel_id, destination, form_key)
+    if not await available(interaction, destination) or not interaction.client.get_guild(destination):
         await interaction.edit_original_response(content="No community application is available in this channel.")
         return
-    repository = repo(interaction)
-    forms = await repository.forms()
+    repository = repo(interaction, destination)
+    forms = [row for row in await repository.forms() if form_key is None or row["form_key"] == form_key]
     if not forms:
         await interaction.edit_original_response(content="There are no open application forms.")
         return
@@ -160,14 +209,14 @@ async def apply(interaction: discord.Interaction):
     async def select(clicked, version):
         await clicked.response.defer()
         try:
-            identifier = await repository.start(clicked.user.id, clicked.user.display_name, version,
-                                                is_member=isinstance(clicked.user, discord.Member),
-                                                role_ids=[role.id for role in getattr(clicked.user, "roles", ())])
-            await show_draft(clicked, identifier)
+            identifier = await repository.start(clicked.user.id, clicked.user.display_name, version, authorize=authorization,
+                                                **await membership(clicked, destination))
+            await show_draft(clicked, identifier, destination)
         except ValueError as error:
             await clicked.edit_original_response(content=str(error), view=None)
 
-    view = PersonalChoice(interaction, [(json.loads(row["definition"])["name"], row["version"]) for row in forms], select)
+    view = PersonalChoice(interaction, [(json.loads(row["definition"])["name"], row["version"]) for row in forms],
+                          select, destination)
     await interaction.edit_original_response(content="Choose an application form.", view=view)
 
 
@@ -175,13 +224,17 @@ class ApplicantStatus(discord.ui.View):
     def __init__(self, interaction, row):
         super().__init__(timeout=300)
         self.guild, self.actor, self.row = interaction.guild_id, interaction.user.id, row
+        self.destination = row["guild_id"]
         self.manage.disabled = row["status"] not in {"draft", "submitted", "information_requested"}
         self.manage.label = "Discard draft" if row["status"] == "draft" else "Withdraw"
         self.resume.disabled = row["status"] != "draft"
         self.reply.disabled = row["status"] != "information_requested"
+        self.invite.disabled = row["status"] != "accepted"
+        self.responses.disabled = row["status"] in {"draft", "discarded"}
+        self.reapply.disabled = row["status"] not in {"declined", "withdrawn", "discarded"} or not row["form_key"]
 
     async def interaction_check(self, interaction):
-        if (interaction.guild_id, interaction.user.id) == (self.guild, self.actor) and await available(interaction):
+        if (interaction.guild_id, interaction.user.id) == (self.guild, self.actor) and await available(interaction, self.destination):
             return True
         await interaction.response.send_message("This application is unavailable.", ephemeral=True)
         return False
@@ -189,12 +242,47 @@ class ApplicantStatus(discord.ui.View):
     @discord.ui.button(label="Resume")
     async def resume(self, interaction, button):
         await interaction.response.defer()
-        await show_draft(interaction, self.row["id"])
+        await show_draft(interaction, self.row["id"], self.destination)
+
+    @discord.ui.button(label="Retrieve invitation")
+    async def invite(self, interaction, button):
+        from .application_delivery import invitation_for
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        url = await invitation_for(interaction.client, repo(interaction, self.destination), self.row["id"], self.actor)
+        await interaction.edit_original_response(content=url or "No valid invitation is available.",
+                                                 allowed_mentions=discord.AllowedMentions.none())
+
+    @discord.ui.button(label="View responses")
+    async def responses(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        records = await interaction.client.core_database.fetch("""SELECT answers FROM community_applications
+            WHERE guild_id=%s AND discord_id=%s AND id=%s AND status NOT IN ('draft','discarded')""",
+            (self.destination, self.actor, self.row["id"]))
+        if not records:
+            await interaction.edit_original_response(content="These responses are unavailable.")
+            return
+        answers = json.loads(records[0]["answers"] or "{}")
+        with discord.File(io.BytesIO(json.dumps(answers, ensure_ascii=False, indent=2).encode()), "application-responses.json") as file:
+            await interaction.edit_original_response(attachments=[file])
+
+    @discord.ui.button(label="Reapply")
+    async def reapply(self, interaction, button):
+        from .application_realms import channel_route
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        key = self.row["form_key"]
+        if interaction.guild_id == self.destination:
+            await open_forms(interaction, key)
+            return
+        route = await channel_route(interaction) or {}
+        if route.get("approved") and (route.get("guild"), route.get("form")) == (self.destination, key):
+            await open_forms(interaction, key)
+            return
+        await interaction.edit_original_response(content="Return to the community or its approved Realm channel to reapply.")
 
     @discord.ui.button(label="Send requested information")
     async def reply(self, interaction, button):
         async def send(submitted, message):
-            await repo(submitted).information(self.actor, self.row["id"], message)
+            await repo(submitted, self.destination).information(self.actor, self.row["id"], message)
             await submitted.edit_original_response(content="Reply sent to the application review queue.", view=None)
         from utils.minecraft.admin import AdminForm
 
@@ -206,7 +294,7 @@ class ApplicantStatus(discord.ui.View):
         async def confirm(clicked):
             await clicked.response.defer()
             try:
-                await repo(clicked).change_status(self.actor, self.row["id"], self.row["status"], target)
+                await repo(clicked, self.destination).change_status(self.actor, self.row["id"], self.row["status"], target)
             except ValueError as error:
                 await clicked.edit_original_response(content=str(error), view=None)
                 return
@@ -221,19 +309,24 @@ class ApplicantStatus(discord.ui.View):
 @app_commands.guild_only()
 async def applications(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True, thinking=True)
-    if not await available(interaction):
+    if interaction.guild_id not in BETA_TEST_CHANNELS:
         await interaction.edit_original_response(content="Applications are disabled here.")
         return
-    rows = await repo(interaction).own(interaction.user.id)
+    rows = []
+    for guild_id in BETA_TEST_CHANNELS:
+        guild = interaction.client.get_guild(guild_id)
+        if guild is not None:
+            for row in await repo(interaction, guild_id).own(interaction.user.id):
+                rows.append({**row, "community": guild.name})
     if not rows:
-        await interaction.edit_original_response(content="You have no applications in this community.")
+        await interaction.edit_original_response(content="You have no applications in the available communities.")
         return
     async def choose(clicked, row):
         content = f'Application #{row["id"]} · {row["status"].replace("_", " ").title()}'
         if row["status"] == "information_requested":
             records = await clicked.client.core_database.fetch("""SELECT answers FROM community_applications
                 WHERE guild_id=%s AND discord_id=%s AND id=%s AND status='information_requested'""",
-                (clicked.guild_id, clicked.user.id, row["id"]))
+                (row["guild_id"], clicked.user.id, row["id"]))
             if records:
                 data = json.loads(records[0]["answers"] or "{}")
                 requests = data.get("!additional_information", ()) if isinstance(data, dict) else ()
@@ -241,5 +334,6 @@ async def applications(interaction: discord.Interaction):
                     content += "\n\nStaff request · " + requests[-1]["text"]
         await clicked.response.edit_message(content=content, view=ApplicantStatus(clicked, row),
                                              allowed_mentions=discord.AllowedMentions.none())
-    view = PersonalChoice(interaction, [(f'#{row["id"]} · {row["status"]}', row) for row in rows], choose)
-    await interaction.edit_original_response(content="Your applications in this community", view=view)
+    view = PersonalChoice(interaction, [(f'{row["community"]} · #{row["id"]} · {row["status"]}', row) for row in rows],
+                          choose, dashboard=True)
+    await interaction.edit_original_response(content="Your applications across communities", view=view)

@@ -6,7 +6,7 @@ Phase 6 changes reuse the Core Beta schema and the existing guild-scoped configu
 
 | Module | Workflow |
 | --- | --- |
-| Applications | /apply and /applications in the invoking guild, versioned multiple forms, validated question types, private resumable drafts, review and submission, withdraw/discard, requests and replies for additional information, and database-backed staff decisions via /application-review. Administrators can upload JSON drafts, choose starter templates and explicitly publish or pause a version. |
+| Applications | Private /apply, authorized Realm routes, cross-community /applications, persistent application panels, versioned form settings, private staff review, invitation retrieval and accepted-member onboarding. Outbound delivery remains subject to the Beta activation holds below. |
 | Guides | Upload versioned JSON guides, preview and explicitly publish in Discord. /guide browses active public, members and staff guides, with optional whole-guide acknowledgment per version. |
 | Galleries | /gallery submit and Submit to Gallery for the contributor's own attachments. Retains originals, generates thumbnails, deduplicates by digest, and queues submissions for private staff review. /gallery view browses approved entries. |
 | Map Markers | /map submit stores private review submissions tied to the active season and default Realm. Staff may review and explicitly publish. /map view lists public dimension-scoped markers and /map mine lists the caller's private submissions. |
@@ -22,7 +22,7 @@ The public CoastalCraft/coastalcraft.github.io repository uses static GitHub Pag
 
 ## Open development items
 
-- Application cross-community dashboard and MRP Realm channel linking, public entry panels, approved site intake, staff review routing and notes, automated approval, notifications, invitations and onboarding, contextual eligibility controls, and full parity with Coastal review and onboarding.
+- Coastal website authentication and application intake remain Phase 6.5.
 - Guide season assignment and copy-forward, hierarchical or role-gated content, section and page completion, persistent panels, progress and staff tracking, reminders, and completion actions.
 - Gallery collection management and moderation policies, Realm Stories and forum integrations, richer browsing and contributor workflows, synchronized removal and timed archive.
 - Map questionnaire and category configuration, richer ownership and filters, nearby search, and map integration.
@@ -40,16 +40,16 @@ The public CoastalCraft/coastalcraft.github.io repository uses static GitHub Pag
 
 | Decision | Implemented | Remaining development |
 | --- | --- | --- |
-| 1. Universal applications | Guild-scoped versioned forms and a resumable wizard | Full form configuration and branded entry points |
-| 2. Application entry methods | Community slash command | Persistent entry panels, MRP routing and Coastal website entry |
-| 3. Destination membership | Membership policy, verified-account option and role eligibility | Destination membership resolution for remote callers |
-| 4. Acceptance and onboarding | Staff decision is persisted | Invitations, delivery, pending onboarding and role assignment |
-| 5. MRP community connections | Existing Realm infrastructure | Connection approval, exposed form authorization, routing and disconnection |
-| 6. Review destinations | Private staff command and protected status transitions | Channel and forum routing, per-form reviewer roles, assignments, private notes and full decision history |
-| 7. Form builder | Validated JSON import, typed answers and conditional questions | Interactive builder, branding and scoped profile autofill |
-| 8. Applicant dashboard | Same-guild status, resume, withdraw and information replies | Cross-community history, notifications and invitation retrieval |
-| 9. Application automation | Manual review | Configurable automation, delivery state and staff fallback |
-| 10. Templates and migration | Starter templates and recovered Coastal draft | Template sharing and import/export workflow |
+| 1. Universal applications | Guild-scoped versioned forms, per-setting setup and resumable applicant wizard | Owner verification |
+| 2. Application entry methods | Community command, persistent panels and MRP channel routing | Coastal website entry in Phase 6.5 |
+| 3. Destination membership | Any/member/nonmember policies, destination role checks and verified Minecraft eligibility at start and submit | Owner verification |
+| 4. Acceptance and onboarding | Existing or generated invites, authenticated retrieval, pending onboarding and accepted identity role updates | Beta delivery hold and owner verification |
+| 5. MRP community connections | Linked, instructions and closed routes, destination form approval and disconnection by either side | Registered test Realm and owner verification |
+| 6. Review destinations | Text and forum routing, per-form reviewer roles, assignment, notes, decisions, reopen and history filters | Beta delivery hold and owner verification |
+| 7. Form builder | Per-setting form editor, validated JSON import, typed and conditional questions, accent and optional verified gamertag autofill | Owner verification |
+| 8. Applicant dashboard | Cross-community history, resume, withdraw, information replies, responses, reapplication and invitation retrieval | Beta delivery hold and owner verification |
+| 9. Application automation | Manual or automatic eligible approval, delivery status and failure notification to approved review channels | Beta delivery hold and owner verification |
+| 10. Templates and migration | Starter templates, form duplication, JSON export/import and immutable pinned versions | Owner verification of recovered Coastal draft before publication |
 | 11. Community guides | Guild-scoped drafting, publishing and reading | Persistent panels, selected-role access and integration into applications and onboarding |
 | 12. Seasonal and permanent guides | Versioned pages with nested section paths | Explicit season association, copy-forward, richer page content and content editing |
 | 13. Acknowledgment | Reference, whole guide, section and required page modes with version-specific records | Resume interface, carry-forward controls and completion actions |
@@ -72,6 +72,20 @@ The public CoastalCraft/coastalcraft.github.io repository uses static GitHub Pag
 
 Keep automatic notifications, invitation creation and delivery, role writes,
 historical replay, and production publishing inactive during Beta development.
+
+Applications delivery defaults to held. A future activation requires a guild
+in `PORTALBOT_BETA_APPLICATION_DELIVERY_GUILDS` and an enabled Applications
+module. Review delivery defaults to the approved Beta test channel. A separately
+approved test forum can be supplied as a Discord channel ID in the per-guild
+`PORTALBOT_BETA_APPLICATION_REVIEW_CHANNELS` JSON map. Generated invitations
+and persistent panel publication use the existing Beta test channel. A held
+application can be explicitly sent by a community administrator from staff review
+after activation. An interrupted invitation or review-post creation is recorded
+as in progress for staff reconciliation because Discord may already have created it.
+
+Phase 6.1 adds nullable workflow, availability and Realm routing fields while
+preserving schema version 3 and its recorded checksum. The change does not
+rewrite the 77 Coastal application records or publish recovered version 11.
 
 ### External requirements for Coastal Craft website applications
 

@@ -4,6 +4,9 @@ from discord import app_commands
 
 from utils.database.core_configuration import BETA_TEST_CHANNELS
 from . import application_commands, application_admin, resources
+from .application_delivery import on_join, resume_onboarding
+from .application_realms import RealmApplications
+from .application_settings import ApplicationPanelButton
 
 
 async def submit_message(interaction: discord.Interaction, message: discord.Message):
@@ -19,6 +22,7 @@ def roots():
         app_commands.Command(name="apply", description="Start a private community application.", callback=application_commands.apply),
         app_commands.Command(name="applications", description="View and resume your applications.", callback=application_commands.applications),
         app_commands.Command(name="application-review", description="Review submitted community applications.", callback=application_admin.review),
+        RealmApplications(),
         app_commands.Command(name="guide", description="Browse published community guides.", callback=resources.guide),
         resources.Gallery(),
         resources.CommunityMap(),
@@ -29,6 +33,16 @@ def roots():
 async def setup(bot):
     if not getattr(bot, "core_database", None):
         return
+    bot.add_dynamic_items(ApplicationPanelButton)
+
+    async def application_member_join(member):
+        await on_join(bot, member)
+
+    async def application_ready():
+        await resume_onboarding(bot)
+
+    bot.add_listener(application_member_join, "on_member_join")
+    bot.add_listener(application_ready, "on_ready")
     for guild_id in BETA_TEST_CHANNELS:
         for command in roots():
             bot.tree.add_command(command, guild=discord.Object(id=guild_id))
