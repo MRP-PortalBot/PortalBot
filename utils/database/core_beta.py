@@ -203,13 +203,21 @@ class CoreBetaDatabase:
             if community not in version:
                 for statement in phase6.DDL:
                     rows(connection, statement)
-            for statement in (*phase6.APPLICATION_DDL, *phase6.GALLERY_DDL, *phase6.MARKER_DDL, *phase6.WEBSITE_DDL):
-                rows(connection, statement)
-            for table, names in phase6.COLUMNS.items():
-                found = rows(connection, """SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS
-                   WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s""", (table,))
-                if not names <= {row["name"] for row in found}:
-                    raise CoreDatabaseError("Phase 6 application columns are missing")
+            extensions = (*phase6.APPLICATION_DDL, *phase6.GALLERY_DDL, *phase6.MARKER_DDL, *phase6.WEBSITE_DDL)
+            def column_inventory():
+                return {(row["table_name"], row["column_name"]) for row in rows(connection, """
+                    SELECT TABLE_NAME AS table_name,COLUMN_NAME AS column_name FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA=DATABASE()""")}
+            before = column_inventory()
+            expected = {(table, name) for table, names in phase6.COLUMNS.items() for name in names}
+            for statement in extensions:
+                parts = statement.split()
+                column = (parts[2], parts[8])
+                expected.add(column)
+                if column not in before:
+                    rows(connection, statement)
+            if not expected <= column_inventory():
+                raise CoreDatabaseError("Phase 6 community columns are missing")
             if community not in version:
                 rows(connection, "INSERT INTO schema_versions(version,artifact_sha256) VALUES(3,UNHEX(%s))",
                      (phase6.DIGEST,))

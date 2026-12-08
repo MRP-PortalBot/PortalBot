@@ -1,6 +1,6 @@
 # Phase 6 development and Beta handoff
 
-Phase 6 changes reuse the Core Beta schema and the existing guild-scoped configuration dashboard. The delivery is a partial implementation. Owner acceptance is pending.
+Phase 6 uses the Core Beta schema and the existing guild-scoped configuration dashboard. Owner acceptance is pending.
 
 ## Available in Beta after module activation
 
@@ -63,7 +63,42 @@ The public CoastalCraft/coastalcraft.github.io repository uses static GitHub Pag
 | 24. Website applications | Coastal-only Discord OAuth, shared forms and drafts, nonmember eligibility, secure submission, status and invitation API | HTTPS host, Beta OAuth registration and owner verification |
 | 25. Website permissions | Platform authorization, suspension and revocation, plus community selection, activation, history and Sync Now controls | Owner verification |
 | 26. Configuration | Editable per-setting Wizards and Manage Settings in the existing dashboard with persistent progress and activation controls | Owner verification |
-| 27. Delivery | Intermediate Beta deployment at e2e2ae3 | Focused verification of remaining work, full Phase 6 Beta deployment and owner acceptance |
+| 27. Delivery | Combined release, cumulative schema 3 extensions and final integration checks | Owner acceptance |
+
+The final integration adds per-form draft expiration, draft reminders, review
+reminders and information-request reminders. Intervals default to zero and
+existing activity without a recorded timestamp is excluded. Draft expiration
+retains the application as historical evidence. Notifications require the
+existing Beta application delivery authorization. Gallery purge erases image
+payloads and contributor metadata after the 30-day recovery period and retains
+the publication and deduplication identifiers needed for takedowns and replay
+prevention.
+
+### Core Beta migration verification
+
+The protected recovery capture verified 212,825 rows before the migration.
+Both cumulative migration passes completed with schema versions 1, 2 and 3.
+The 77 Coastal applications and unpublished form version 11 matched their
+pre-migration fingerprints. Core Beta retained four Gallery entries, four
+Gallery publication records, 25 markers, 1,254 players and 553 Realm observations.
+The Guide and acknowledgment tables held zero records both before and after
+the migration. The rollback capture pairs the protected Beta environment
+with the prior deployed revision `e2e2ae3`.
+
+### Combined release owner acceptance
+
+- **Applications** — complete a test draft, resume it, review it and check the
+  stored status. Verify draft expiration and reminder controls before approving
+  any delivery in a designated test flow.
+- **Guides** — browse permanent and seasonal guides, verify scoped visibility,
+  resume and record an acknowledgment, and check a form's guide requirement.
+- **Galleries** — submit a test image twice, review the duplicate handling,
+  archive and restore the original, and verify a managed publication intent.
+- **Map Markers** — test a Realm-scoped marker and its questionnaire, owner
+  permissions, moderation and private directory filtering.
+- **Website Integration** — inspect approved public previews. Once the separate
+  Beta infrastructure is ready, verify removal from a mocked or Beta site and
+  complete a Coastal sign-in and submission.
 
 ### Operational activation holds
 

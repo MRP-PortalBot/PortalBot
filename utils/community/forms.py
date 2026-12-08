@@ -93,6 +93,11 @@ def validate_form(value):
         raise ValueError("Set a decimal RGB color between 0 and 16777215.")
     options["color"] = color
     options["autofill"] = value.get("autofill") is True
+    for field in ("draft_expiration_hours", "draft_reminder_hours", "review_reminder_hours", "information_reminder_hours"):
+        interval = value.get(field, 0)
+        if type(interval) is not int or not 0 <= interval <= 8760:
+            raise ValueError("Use 0 to disable application automation intervals or 1–8760 hours.")
+        options[field] = interval
     for field, minimum, maximum, default in (
         ("invite_seconds", 60, 604800, 86400), ("invite_uses", 1, 100, 1),
     ):

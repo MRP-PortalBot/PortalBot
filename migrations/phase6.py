@@ -16,6 +16,7 @@ COLUMNS = {"application_forms": {"form_key", "published_key"},
 APPLICATION_DDL = (
     "ALTER TABLE application_forms ADD COLUMN IF NOT EXISTS availability VARCHAR(16) NULL",
     "ALTER TABLE community_applications ADD COLUMN IF NOT EXISTS workflow JSON NULL",
+    "ALTER TABLE community_applications ADD COLUMN IF NOT EXISTS activity_at DATETIME(6) NULL",
     "ALTER TABLE realm_listing_operators ADD COLUMN IF NOT EXISTS application_route JSON NULL",
 )
 

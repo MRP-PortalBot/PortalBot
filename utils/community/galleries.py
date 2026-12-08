@@ -212,6 +212,7 @@ class Galleries:
     async def purge(self):
         def operation(conn):
             lock_module(conn, self.guild, "gallery")
-            rows(conn, """UPDATE gallery_entries SET image=NULL,thumbnail=NULL WHERE guild_id=%s AND removed=1
+            rows(conn, """UPDATE gallery_entries SET image=NULL,thumbnail=NULL,title=NULL,caption=NULL,contributor=NULL,author_id=NULL
+                WHERE guild_id=%s AND removed=1
                 AND archived_at<=UTC_TIMESTAMP(6)-INTERVAL 30 DAY AND image IS NOT NULL""", (self.guild,))
         await self.db.transaction(operation)

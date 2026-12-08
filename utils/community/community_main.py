@@ -7,6 +7,7 @@ from discord import app_commands
 from utils.database.core_configuration import BETA_TEST_CHANNELS
 from . import application_commands, application_admin
 from .application_delivery import on_join, resume_onboarding
+from .application_maintenance import application_maintenance
 from .application_realms import RealmApplications
 from .application_settings import ApplicationPanelButton
 from .guide_delivery import reminder_loop
@@ -39,6 +40,9 @@ async def setup(bot):
     if not getattr(bot, "core_database", None):
         return
     bot.add_dynamic_items(ApplicationPanelButton, GuidePanelButton, GalleryPanel, MapPanel)
+    log.info("Phase 6 persistent controls registered: application, guide, gallery, map.")
+    bot.application_maintenance = application_maintenance(bot)
+    bot.application_maintenance.start()
     bot.guide_reminders = reminder_loop(bot)
     bot.guide_reminders.start()
     bot.gallery_publications = gallery_worker(bot)
@@ -68,6 +72,8 @@ async def setup(bot):
 
 
 async def teardown(bot):
+    if maintenance := getattr(bot, "application_maintenance", None):
+        maintenance.cancel()
     if reminder := getattr(bot, "guide_reminders", None):
         reminder.cancel()
     if gallery := getattr(bot, "gallery_publications", None):

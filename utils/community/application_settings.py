@@ -20,6 +20,8 @@ FORM_SETTINGS = (
     ("declined_message", "Decline notification"), ("information_message", "Information request notification"),
     ("color", "Application accent color"), ("autofill", "Verified gamertag autofill"),
     ("required_guides", "Application guide requirements"), ("onboarding_guides", "Onboarding guide requirements"),
+    ("draft_expiration_hours", "Draft expiration"), ("draft_reminder_hours", "Draft reminder"),
+    ("review_reminder_hours", "Staff review reminder"), ("information_reminder_hours", "Information reply reminder"),
 )
 
 
@@ -47,7 +49,8 @@ class EditFormSetting(discord.ui.Modal):
                 data.pop(self.field, None)
             elif self.field in {"questions", "verified", "autofill", "required_roles", "excluded_roles", "reviewer_roles",
                                 "award_roles", "remove_roles", "cooldown_hours", "invite_seconds", "invite_uses",
-                                "review_channel", "invite_channel", "color", "required_guides", "onboarding_guides"}:
+                                "review_channel", "invite_channel", "color", "required_guides", "onboarding_guides",
+                                "draft_expiration_hours", "draft_reminder_hours", "review_reminder_hours", "information_reminder_hours"}:
                 data[self.field] = json.loads(value)
             else:
                 data[self.field] = value

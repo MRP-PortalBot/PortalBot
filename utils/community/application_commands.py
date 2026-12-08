@@ -231,7 +231,7 @@ class ApplicantStatus(discord.ui.View):
         self.reply.disabled = row["status"] != "information_requested"
         self.invite.disabled = row["status"] != "accepted"
         self.responses.disabled = row["status"] in {"draft", "discarded"}
-        self.reapply.disabled = row["status"] not in {"declined", "withdrawn", "discarded"} or not row["form_key"]
+        self.reapply.disabled = row["status"] not in {"declined", "withdrawn", "discarded", "expired"} or not row["form_key"]
 
     async def interaction_check(self, interaction):
         if (interaction.guild_id, interaction.user.id) == (self.guild, self.actor) and await available(interaction, self.destination):

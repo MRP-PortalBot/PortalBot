@@ -54,7 +54,8 @@ class BotManagementBootstrap(commands.Cog):
 
         try:
             removed = await sync_beta_commands(self.bot)
-            _log.info("Beta command sync removed %s duplicate global registrations.", removed)
+            _log.info("Beta command sync verified %s guilds and zero duplicate global registrations (%s removed).",
+                      len(self.bot.beta_synced_guilds), removed)
         except (ValueError, discord.HTTPException, discord.app_commands.AppCommandError) as error:
             _log.warning("Beta command sync failed (%s)", type(error).__name__)
 

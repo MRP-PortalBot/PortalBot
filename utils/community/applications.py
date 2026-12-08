@@ -108,7 +108,7 @@ class Applications:
             if len(history) >= 20:
                 raise ValueError("This application has reached the information request limit.")
             history.append({"kind": "request" if staff else "reply", "text": message})
-            rows(conn, """UPDATE community_applications SET status=%s,answers=%s,edit_revision=edit_revision+1
+            rows(conn, """UPDATE community_applications SET status=%s,answers=%s,activity_at=UTC_TIMESTAMP(6),edit_revision=edit_revision+1
                 WHERE guild_id=%s AND id=%s""", (upcoming, document(data), self.guild_id, identifier))
             if staff:
                 rows(conn, """UPDATE community_applications SET workflow=JSON_REMOVE(COALESCE(workflow,'{}'),'$.notify_information_requested')
@@ -174,7 +174,7 @@ class Applications:
                         pass
             with conn.cursor() as cursor:
                 cursor.execute("""INSERT INTO community_applications(guild_id,form_version,discord_id,discord_name,
-                    answers,status) VALUES(%s,%s,%s,%s,%s,'draft')""",
+                    answers,status,activity_at) VALUES(%s,%s,%s,%s,%s,'draft',UTC_TIMESTAMP(6))""",
                     (self.guild_id, version, member_id, name[:255], document(initial)))
                 return cursor.lastrowid
         return await self.db.transaction(operation)
@@ -225,7 +225,7 @@ class Applications:
                 if auto:
                     workflow["onboarding"] = "pending"
                 rows(conn, """UPDATE community_applications SET status=%s,answers=%s,submitted_at=UTC_TIMESTAMP(6),
-                    reviewed_at=IF(%s,UTC_TIMESTAMP(6),NULL),workflow=%s,
+                    reviewed_at=IF(%s,UTC_TIMESTAMP(6),NULL),workflow=%s,activity_at=UTC_TIMESTAMP(6),
                     edit_revision=edit_revision+1 WHERE guild_id=%s AND id=%s""",
                     (status, auto, document(workflow), self.guild_id, identifier))
                 self.audit(conn, member_id, "submit", identifier)
@@ -254,7 +254,7 @@ class Applications:
                 index += step
             if index < 0:
                 index = state["wizard_page"]
-            rows(conn, """UPDATE community_applications SET answers=%s,wizard_page=%s,
+            rows(conn, """UPDATE community_applications SET answers=%s,wizard_page=%s,activity_at=UTC_TIMESTAMP(6),
                 edit_revision=edit_revision+1 WHERE guild_id=%s AND id=%s""",
                 (document(answers), max(0, index), self.guild_id, identifier))
         return await self.db.transaction(operation)
@@ -289,7 +289,7 @@ class Applications:
                 workflow.setdefault("decisions", []).append({"actor": actor, "status": after, "reason": reason[:1500],
                     "at": datetime.now(timezone.utc).isoformat()})
                 rows(conn, """UPDATE community_applications SET workflow=%s,status=%s,reviewed_by=%s,
-                    reviewed_at=UTC_TIMESTAMP(6),edit_revision=edit_revision+1 WHERE guild_id=%s AND id=%s""",
+                    reviewed_at=UTC_TIMESTAMP(6),activity_at=UTC_TIMESTAMP(6),edit_revision=edit_revision+1 WHERE guild_id=%s AND id=%s""",
                     (document(workflow), after, actor, self.guild_id, identifier))
             else:
                 with conn.cursor() as cursor:
