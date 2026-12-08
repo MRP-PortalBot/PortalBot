@@ -9,7 +9,7 @@ Phase 6 changes reuse the Core Beta schema and the existing guild-scoped configu
 | Applications | Private /apply, authorized Realm routes, cross-community /applications, persistent application panels, versioned form settings, private staff review, invitation retrieval and accepted-member onboarding. Outbound delivery remains subject to the Beta activation holds below. |
 | Guides | Edit permanent and seasonal guides through Discord, preview and publish versions, browse nested sections, resume reading, and manage completion. The active season is resolved at browse time. |
 | Galleries | Seasonal and permanent collections, Discord upload and context submissions, persistent forum and browsing buttons, live Realm Stories intake, moderation and 30-day recovery. Gallery browsing supports search, filters, sorting and full-resolution access. |
-| Map Markers | /map submit stores private review submissions tied to the active season and default Realm. Staff may review and explicitly publish. /map view lists public dimension-scoped markers and /map mine lists the caller's private submissions. |
+| Map Markers | Seasonal, Realm-scoped marker submissions with category questionnaires, ownership and visibility, staff moderation, and an interactive directory. Marker changes can queue approved website publication intents. |
 | Website Integration | Displays existing platform approvals and supports a read-only content preview for approved features. Website application eligibility is scoped to Coastal Craft. |
 
 Use /configure to find the module, select Wizard, and enable it through the review screen. Existing settings, commands and records remain in place. The version 3 migration adds two form-key fields, a guild/form publication uniqueness index, and two draft progress fields to existing tables.
@@ -25,7 +25,7 @@ The public CoastalCraft/coastalcraft.github.io repository uses static GitHub Pag
 - Coastal website authentication and application intake remain Phase 6.5.
 - Guide synchronization to the website remains Phase 6.5. Guide completion is available as an eligibility check for future attendance work.
 - Outbound gallery website synchronization remains Phase 6.5.
-- Map questionnaire and category configuration, richer ownership and filters, nearby search, and map integration.
+- Outbound marker synchronization to website maps remains Phase 6.5.
 - Website outbound synchronization, history, retries, and backend integration. Module setup needs additional settings coverage.
 
 ## Owner acceptance checks
@@ -58,9 +58,9 @@ The public CoastalCraft/coastalcraft.github.io repository uses static GitHub Pag
 | 16. Gallery submissions | Slash command, message action, persistent forum buttons, live Realm Stories intake, multi-image previews, captions, attribution and duplicate detection | Beta activation and owner verification |
 | 17. Gallery moderation | Automatic, staff review and trusted-role policies, contributor edits and removal requests, staff reports and history, audited archive and recovery, and managed publication queues | Beta activation and website delivery in Phase 6.5 |
 | 18. Gallery browsing | Persistent panels, season and collection navigation, image stepping, search, sorting, full-resolution access and authorized website links | Owner verification |
-| 19. Marker organization | Active season and default Realm association for new markers | Historical selection, categories, icons and expanded visibility |
-| 20. Marker submission and ownership | Coordinate entry, preview and staff decisions | Configurable questionnaires, multiple owners, edits, transfers and archives |
-| 21. Marker directory | Public directory filters, coordinate display and conversion, and nearest-marker ordering | Multiple-owner filtering, permitted answer search, persistent panels and interactive map links |
+| 19. Marker organization | Season and Realm association, editable categories and icons, multiple owners, screenshots and four visibility levels | Owner verification |
+| 20. Marker submission and ownership | Guided submissions, typed questionnaires, duplicate proximity warning, owner editing, staff decisions and transfer, moderation history, archive and removal, and website publication intents | Beta activation and owner verification |
+| 21. Marker directory | Persistent panels, active season default, season, Realm, dimension, category and owner filters, permitted answer search, nearby search, coordinate conversion and authorized map links | Owner verification and outbound synchronization in Phase 6.5 |
 | 22. Website architecture | Centralized guild-scoped approvals and public-content previews | Live integration and per-feature publication policy |
 | 23. Synchronization | Downloadable preview | Outbound publishing, batching, retries, history, removals and manual sync |
 | 24. Website applications | Coastal-only authorization boundary | Shared application intake, OAuth, trusted backend and website workflow |
@@ -120,6 +120,27 @@ available. The worker checks the saved publication reference after an interrupte
 Discord post to avoid duplicate delivery. Website records queue pending publish
 and removal actions for Phase 6.5. Additive fields retain schema version 3 and
 existing images, publication records and historical seasons.
+
+### Map Markers owner verification
+
+- Configure two Realms for a test season. Verify the default shortcut and check
+  that submitting or searching in one Realm does not return markers from another.
+- Add required and optional category questions. Mark an answer as searchable and
+  verify that unlisted answers and restricted markers are absent from search and
+  authorized website previews.
+- Create a marker with two owners, verify that both can edit it, then exercise
+  staff approval, ownership transfer, archival and removal.
+- Verify coordinates, screenshots, the directory panel and the link for each
+  configured season, Realm and dimension.
+
+Review notifications use the approved Beta test channel and the opt-in
+`PORTALBOT_BETA_MARKER_REVIEW_GUILDS` setting. Marker publication records are
+revisioned publish and removal intents for Phase 6.5. The marker payload retains
+the existing coordinate and style fields used by the Coastal uNmINeD adapter.
+Migrated prompts remain available in the Migrated questionnaire category.
+Records with unverified season or Realm associations remain visible to marker
+staff for review. They carry no inferred association. Schema version 3 remains
+in place.
 
 ### External requirements for Coastal Craft website applications
 

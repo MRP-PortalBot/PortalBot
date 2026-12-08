@@ -26,19 +26,23 @@ class WebsiteIntegration:
             raise PermissionError("This feature is not approved or active.")
         if feature == "applications":
             return {"feature": feature, "state": "Coastal OAuth test backend required"}
+        if feature == "map_markers":
+            from .map_markers import Markers, public_marker
+
+            store = Markers(self.db, self.guild)
+            config = await store.config()
+            records = [item for record in await store.records()
+                       if authorization["enabled"] and (item := public_marker(record, config))]
+            return {"feature": feature, "state": "Preview only", "records": records}
         queries = {
             "guides": """SELECT guide_key,version,title,content FROM community_guides WHERE guild_id=%s
                 AND active_key=1 AND JSON_VALUE(content,'$.visibility')='public' ORDER BY guide_key""",
             "gallery": """SELECT public_id,title,caption,contributor,posted_on FROM gallery_entries
                 WHERE guild_id=%s AND removed=0 AND forum_state='published' ORDER BY public_id""",
-            "map_markers": """SELECT marker_key,dimension,x,z,category,text_lines FROM map_markers
-                WHERE guild_id=%s AND state='active' AND JSON_VALUE(style,'$.visibility')='public' ORDER BY marker_key""",
         }
         records = await self.db.fetch(queries[feature], (self.guild,))
         for row in records:
             if feature == "guides":
                 content = json.loads(row.pop("content"))
                 row["pages"] = [{key: page[key] for key in ("title", "text")} for page in content["pages"]]
-            if feature == "map_markers":
-                row["text_lines"] = json.loads(row["text_lines"])
         return {"feature": feature, "state": "Preview only", "records": records}

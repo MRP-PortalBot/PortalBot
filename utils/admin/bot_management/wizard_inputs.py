@@ -77,6 +77,20 @@ class GuidedSetting(CoreGuildConfigPanel):
 
 
 async def feature_inputs(wizard, interaction, repository, field):
+    if field and field.startswith("marker:"):
+        from utils.community.map_admin import setting_step
+        from utils.community.map_markers import categories
+        from utils.community.map_views import repository as marker_repository
+
+        key = field.split(":", 1)[1]
+        async def edit(clicked):
+            await setting_step(clicked, key)
+        wizard.add_item(PanelButton("Edit marker setting", edit, row=3))
+        config = await marker_repository(interaction).config()
+        if key in {"review", "maps"}:
+            return config.get(key)
+        return "\n".join(f'{item.get("name", identifier)} · {item.get(key, "Default")}'
+                         for identifier, item in categories(config).items())
     if field and field.startswith("gallery:"):
         from utils.community.gallery_admin import setup_setting
         from utils.community.gallery_views import repository as gallery_repository
@@ -219,17 +233,16 @@ async def minecraft_input(wizard, interaction, repository, field):
 
 async def open_community_tools(interaction, module):
     from utils.community.application_admin import ApplicationAdmin
-    from utils.community.content import ContentAdmin
     from utils.community.guide_admin import GuideAdmin
     from utils.community.gallery_admin import CollectionAdmin
+    from utils.community.map_admin import MapSettings
     from utils.community.resources import website_integration_status
 
     await interaction.response.defer(ephemeral=True, thinking=True)
     if module == "website":
         await website_integration_status(interaction)
         return
-    view = {"applications": ApplicationAdmin, "guides": GuideAdmin, "gallery": CollectionAdmin}.get(module)
-    view = view(interaction) if view else ContentAdmin(interaction, module)
+    view = {"applications": ApplicationAdmin, "guides": GuideAdmin, "gallery": CollectionAdmin, "map_markers": MapSettings}[module](interaction)
     await interaction.edit_original_response(content=None, embed=discord.Embed(title={
         "applications": "Applications", "guides": "Guides", "gallery": "Galleries", "map_markers": "Map Markers",
     }[module]), view=view)

@@ -10,6 +10,7 @@ from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfigurat
 from utils.community.application_settings import FORM_SETTINGS
 from utils.community.guide_admin import GUIDE_SETTINGS
 from utils.community.gallery_admin import GALLERY_SETTINGS
+from utils.community.map_admin import CATEGORY_SETTINGS
 from .__bm_views import CoreGuildConfigPanel, PanelButton, PanelSelect
 from .wizard_inputs import GuidedSetting, feature_inputs
 
@@ -120,7 +121,11 @@ MODULES = {
     )),
     "map_markers": ("Map Markers", "map_markers", (
         Step("Marker staff", "Choose staff to review locations.", "Permissions", "map_markers"),
-        Step("Moderation queue", "Review pending map locations.", field="community_tools"),
+        Step("Marker categories", "Create and edit categories and publish the directory panel.", field="community_tools"),
+        *(Step(label, "Choose a category and edit this setting.", field=f"marker:{field}")
+          for field, label in CATEGORY_SETTINGS.items()),
+        Step("Review channel", "Choose the approved marker review destination.", field="marker:review"),
+        Step("Website map links", "Set a link for a season, Realm and dimension.", field="marker:maps"),
     )),
     "website": ("Website Integration", None, (
         Step("Website approvals", "Review existing website approvals for this guild.", field="community_tools"),

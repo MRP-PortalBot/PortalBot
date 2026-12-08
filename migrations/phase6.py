@@ -25,3 +25,9 @@ GALLERY_DDL = (
     "ALTER TABLE gallery_entries ADD COLUMN IF NOT EXISTS archived_at DATETIME(6) NULL",
     "ALTER TABLE gallery_story_imports ADD COLUMN IF NOT EXISTS live_since DATETIME(6) NULL",
 )
+
+MARKER_DDL = (
+    "ALTER TABLE guild_modules ADD COLUMN IF NOT EXISTS marker_settings JSON NULL",
+    "ALTER TABLE map_markers ADD COLUMN IF NOT EXISTS screenshot MEDIUMBLOB NULL",
+    "ALTER TABLE map_markers ADD COLUMN IF NOT EXISTS publication JSON NULL",
+)

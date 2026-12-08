@@ -3,7 +3,7 @@ import discord
 from discord import app_commands
 
 from utils.database.core_configuration import BETA_TEST_CHANNELS
-from . import application_commands, application_admin, resources
+from . import application_commands, application_admin
 from .application_delivery import on_join, resume_onboarding
 from .application_realms import RealmApplications
 from .application_settings import ApplicationPanelButton
@@ -12,6 +12,7 @@ from .guide_staff import guide_completion
 from .guide_views import GuidePanelButton, guide
 from .gallery_delivery import gallery_worker
 from .gallery_views import Gallery, GalleryPanel, forum_submission_button, submit_message
+from .map_views import CommunityMap, MapPanel
 
 
 def roots():
@@ -23,7 +24,7 @@ def roots():
         app_commands.Command(name="guide", description="Browse published community guides.", callback=guide),
         app_commands.Command(name="guide-completion", description="Review community guide completion.", callback=guide_completion),
         Gallery(),
-        resources.CommunityMap(),
+        CommunityMap(),
         app_commands.ContextMenu(name="Submit to Gallery", callback=submit_message),
     ]
 
@@ -31,7 +32,7 @@ def roots():
 async def setup(bot):
     if not getattr(bot, "core_database", None):
         return
-    bot.add_dynamic_items(ApplicationPanelButton, GuidePanelButton, GalleryPanel)
+    bot.add_dynamic_items(ApplicationPanelButton, GuidePanelButton, GalleryPanel, MapPanel)
     bot.guide_reminders = reminder_loop(bot)
     bot.guide_reminders.start()
     bot.gallery_publications = gallery_worker(bot)

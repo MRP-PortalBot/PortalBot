@@ -1,16 +1,11 @@
 """Beta community content edits using the Phase 4 canonical tables."""
-from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from io import BytesIO
-import json
-from uuid import uuid4
 
-import discord
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from utils.database.core_beta import rows
 from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
-from utils.minecraft.admin import ConfirmOperation, ScopedAdminView
 
 
 async def staff(interaction, module):
@@ -35,87 +30,6 @@ def audit(conn, guild, actor, module, action, key):
         VALUES(%s,%s,%s,%s,%s,UTC_TIMESTAMP(6))""", (guild, actor, module, action, str(key)))
 
 
-class ResourceModal(discord.ui.Modal):
-    def __init__(self, interaction, kind):
-        super().__init__(title="Location marker")
-        self.guild, self.actor, self.kind = interaction.guild_id, interaction.user.id, kind
-        self.name = discord.ui.TextInput(label="Name", max_length=100)
-        self.description = discord.ui.TextInput(label="Description", max_length=1000, required=False,
-                                               style=discord.TextStyle.paragraph)
-        self.add_item(self.name)
-        self.add_item(self.description)
-        if kind == "map_markers":
-            self.dimension = discord.ui.TextInput(label="Dimension", max_length=10, default="overworld")
-            self.coordinates = discord.ui.TextInput(label="X, Y, Z", max_length=80)
-            self.category = discord.ui.TextInput(label="Category", max_length=64)
-            for item in (self.dimension, self.coordinates, self.category):
-                self.add_item(item)
-
-    async def on_submit(self, interaction):
-        if ((interaction.guild_id, interaction.user.id) != (self.guild, self.actor)
-                or not await interaction.client.core_module_enabled(self.guild, self.kind)):
-            await interaction.response.send_message("This submission is unavailable.", ephemeral=True)
-            return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            await self.marker_preview(interaction)
-        except (discord.HTTPException, ValueError, TimeoutError) as error:
-            await interaction.edit_original_response(content=str(error)[:1000], view=None)
-
-    async def marker_preview(self, interaction):
-        dimension = self.dimension.value.strip().lower()
-        category = self.category.value.strip()
-        if not category or dimension not in {"overworld", "nether", "end"}:
-            raise ValueError("Enter a category and choose Overworld, Nether, or End.")
-        try:
-            x, y, z = [Decimal(value.strip()) for value in self.coordinates.value.split(",")]
-            if any(not number.is_finite() for number in (x,y,z)) or max(abs(x),abs(z)) > 30000000 or abs(y) > 4096:
-                raise ValueError
-            x,y,z = (number.quantize(Decimal("0.0001")) for number in (x,y,z))
-        except (InvalidOperation, ValueError):
-            raise ValueError("Enter valid X, Y, Z coordinates within the supported world bounds.") from None
-        db = interaction.client.core_database
-        args = (self.guild,)
-        scope = """SELECT s.id AS season_id,c.id AS connection_id FROM community_seasons s
-            JOIN season_realms sr ON sr.guild_id=s.guild_id AND sr.season_id=s.id
-            JOIN realm_connections c ON c.guild_id=sr.guild_id AND c.id=sr.connection_id
-            WHERE s.guild_id=%s AND s.status='active' AND JSON_VALUE(c.settings,'$.is_default')=1"""
-        found = await db.fetch(scope,args)
-        if len(found) != 1:
-            raise ValueError("Set a default Realm for the active season first.")
-        binding = found[0]
-        name, description = self.name.value, self.description.value
-        details = json.dumps({"visibility":"private","season_id":binding["season_id"],"connection_id":binding["connection_id"],"y":str(y)})
-        async def submit(confirmed):
-            await confirmed.response.defer()
-            def save(conn):
-                lock_module(conn, self.guild, self.kind)
-                if rows(conn, scope, args) != found:
-                    raise ValueError("The active season or default Realm changed.")
-                key = uuid4().hex
-                rows(conn, """INSERT INTO map_markers(guild_id,dimension,marker_key,x,z,category,style,text_lines,author_id,submitted_at,state)
-                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,UTC_TIMESTAMP(6),'pending_review')""",
-                     (self.guild, dimension, key, x, z, category, details, json.dumps([name,description]), self.actor))
-                audit(conn, self.guild, self.actor, self.kind, "submit", key)
-            await db.transaction(save)
-            await confirmed.edit_original_response(content="Private marker saved for staff review.", view=None)
-        await interaction.edit_original_response(content=f"Save {name} at X {x:g}, Y {y:g}, Z {z:g} ({dimension})?",
-            view=MemberConfirmation(interaction, self.kind, submit), allowed_mentions=discord.AllowedMentions.none())
-
-
-class MemberConfirmation(ConfirmOperation):
-    def __init__(self, interaction, module, callback):
-        super().__init__(interaction, callback)
-        self.module = module
-
-    async def interaction_check(self, interaction):
-        if ((interaction.guild_id, interaction.user.id) == (self.guild_id, self.actor)
-                and await interaction.client.core_module_enabled(self.guild_id, self.module)):
-            return True
-        await interaction.response.send_message("This submission is unavailable.", ephemeral=True)
-        return False
-
-
 def prepare_image(data):
     if not 0 < len(data) <= 3 * 1024 * 1024:
         raise ValueError("The image exceeds the upload limit.")
@@ -133,89 +47,3 @@ def prepare_image(data):
             return sha256(data).digest(), data, width, height, output.getvalue(), pixels.width, pixels.height
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as error:
         raise ValueError("Choose a valid PNG, JPEG, or WebP screenshot.") from error
-
-class ContentAdmin(ScopedAdminView):
-    def __init__(self, interaction, module):
-        super().__init__(interaction)
-        self.module = module
-
-    async def interaction_check(self, interaction):
-        if ((interaction.guild_id, interaction.user.id) == (self.guild_id, self.actor)
-                and await staff(interaction, self.module)):
-            return True
-        await interaction.response.send_message("Community staff access is required.", ephemeral=True)
-        return False
-
-    @discord.ui.button(label="Review pending submissions")
-    async def queue(self, interaction, button):
-        from utils.minecraft.admin import PagedSelection
-
-        await interaction.response.defer(ephemeral=True)
-        db = interaction.client.core_database
-        if self.module == "gallery":
-            query = """SELECT id,title AS label FROM gallery_entries WHERE guild_id=%s
-                AND forum_state='pending_review' AND removed=0 ORDER BY id LIMIT 100"""
-        else:
-            query = """SELECT id,JSON_VALUE(text_lines,'$[0]') AS label FROM map_markers
-                WHERE guild_id=%s AND state='pending_review' ORDER BY id LIMIT 100"""
-        found = await db.fetch(query, (self.guild_id,))
-        if not found:
-            await interaction.edit_original_response(content="No submissions are awaiting review.")
-            return
-
-        parent = self
-        class StaffMenu(PagedSelection):
-            async def interaction_check(self, clicked):
-                return await parent.interaction_check(clicked)
-
-        async def choose(clicked, record):
-            view = discord.ui.View(timeout=180)
-            for publish in (True, False):
-                button = discord.ui.Button(label="Publish in Discord" if publish else "Decline")
-                async def decide(confirmed, publish=publish):
-                    if not await self.interaction_check(confirmed):
-                        return
-                    await confirmed.response.defer()
-                    def save(conn):
-                        lock_module(conn, self.guild_id, self.module)
-                        if self.module == "gallery":
-                            sql = """UPDATE gallery_entries SET forum_state=%s WHERE guild_id=%s
-                                AND id=%s AND forum_state='pending_review' AND removed=0"""
-                        else:
-                            sql = """UPDATE map_markers SET state=%s,
-                                style=JSON_SET(style,'$.visibility',%s)
-                                WHERE guild_id=%s AND id=%s AND state='pending_review'"""
-                        if self.module == "gallery":
-                            args = ("published" if publish else "declined", self.guild_id, record["id"])
-                        else:
-                            args = ("active" if publish else "declined", "public" if publish else "private",
-                                    self.guild_id, record["id"])
-                        with conn.cursor() as cursor:
-                            cursor.execute(sql, args)
-                            if cursor.rowcount != 1:
-                                raise ValueError("This submission has already been reviewed.")
-                        audit(conn, self.guild_id, self.actor, self.module, "publish" if publish else "decline", record["id"])
-                    try:
-                        await db.transaction(save)
-                    except ValueError as error:
-                        await confirmed.edit_original_response(content=str(error), view=None)
-                        return
-                    await confirmed.edit_original_response(content="Submission reviewed.", view=None, embed=None, attachments=[])
-                button.callback = decide
-                view.add_item(button)
-            if self.module == "gallery":
-                images = await db.fetch("""SELECT thumbnail,caption,contributor FROM gallery_entries
-                    WHERE guild_id=%s AND id=%s AND forum_state='pending_review' AND removed=0""",
-                    (self.guild_id, record["id"]))
-                if images and images[0]["thumbnail"]:
-                    asset = discord.File(BytesIO(images[0]["thumbnail"]), "review.webp")
-                    try:
-                        await clicked.response.edit_message(content=f'Review {record["label"] or "submission"} · {images[0]["contributor"]}',
-                            attachments=[asset], view=view, allowed_mentions=discord.AllowedMentions.none())
-                    finally:
-                        asset.close()
-                    return
-            await clicked.response.edit_message(content=f'Review {record["label"] or "submission"}.',
-                                                view=view, allowed_mentions=discord.AllowedMentions.none())
-        await interaction.edit_original_response(content="Choose a submission to review.", view=StaffMenu(
-            interaction, [(row["label"] or f'#{row["id"]}', row) for row in found], choose))
