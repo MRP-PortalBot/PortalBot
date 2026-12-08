@@ -2,6 +2,7 @@
 import asyncio
 import io
 import json
+from uuid import uuid4
 
 import discord
 
@@ -55,6 +56,18 @@ class FormUpload(discord.ui.Modal, title="Import application form"):
 
 
 class ApplicationAdmin(ScopedAdminView):
+    @discord.ui.button(label="Create form")
+    async def create(self, interaction, button):
+        from .application_builder import FormBuilder
+        from .guide_admin import GuideInput
+
+        async def start(submitted, name, prompt):
+            key = uuid4().hex
+            draft = {"name": name, "questions": [{"id": uuid4().hex, "prompt": prompt, "type": "short", "required": True}]}
+            await FormBuilder({"form_key": key, "definition": json.dumps(draft)}).show(submitted)
+        await interaction.response.send_modal(GuideInput(self, "Create an application form",
+            [("Form name", "", 100, True), ("First question", "", 1000, True)], start))
+
     @discord.ui.button(label="Module availability")
     async def availability(self, interaction, button):
         repository = CoreConfiguration(interaction.client.core_database)
@@ -260,9 +273,7 @@ async def review(interaction: discord.Interaction, applicant: discord.User | Non
                         await repository.information(actor, row["id"], value, staff=True, **reviewer(submitted))
                     else:
                         if action == "assign":
-                            if not value.isdecimal() or not 0 < int(value) < 2**64:
-                                raise ValueError("Enter the community member's Discord ID.")
-                            member = await submitted.guild.fetch_member(int(value))
+                            member = await submitted.guild.fetch_member(value)
                             allowed = json.loads(row["definition"] or "{}").get("reviewer_roles", ())
                             if allowed and not member.guild_permissions.administrator and not (
                                     set(allowed) & {role.id for role in member.roles}):
@@ -282,7 +293,16 @@ async def review(interaction: discord.Interaction, applicant: discord.User | Non
                                                         view=None, attachments=[])
 
             async def invoke(selected):
-                if field:
+                if action == "assign":
+                    assignment = ScopedAdminView(selected)
+                    picker = discord.ui.UserSelect(placeholder="Choose an eligible reviewer")
+                    async def assign(confirmed):
+                        await confirmed.response.defer()
+                        await perform(confirmed, picker.values[0].id)
+                    picker.callback = assign
+                    assignment.add_item(picker)
+                    await selected.response.edit_message(content="Choose a community member with reviewer access.", view=assignment)
+                elif field:
                     await selected.response.send_modal(AdminForm(view, label, [field], perform))
                 else:
                     await selected.response.defer()
@@ -301,7 +321,7 @@ async def review(interaction: discord.Interaction, applicant: discord.User | Non
         add_action("Claim", "claim")
         add_action("Release", "release")
         if clicked.permissions.administrator:
-            add_action("Assign reviewer", "assign", ("Reviewer Discord ID", True, None))
+            add_action("Assign reviewer", "assign")
             add_action("Run delivery", "deliver", ("Confirm by typing DELIVER", True, None))
         workflow = json.loads(row["workflow"] or "{}")
         if "invite" in workflow:

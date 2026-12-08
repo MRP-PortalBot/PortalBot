@@ -39,7 +39,7 @@ class GuidedSetting(CoreGuildConfigPanel):
                 await editor.save(clicked, forum.id)
             wizard.add_item(PanelButton("Save approved forum", save_forum, row=3))
         if self.section not in {"Channels", "Modules", "Roles", "Permissions"} and self.field not in {
-            "bot_avatar", "visible", "roles",
+            "bot_avatar", "visible", "roles", "ordering", "enable_weekly_audit", "inherit_branding",
         }:
             wizard.add_item(PanelButton("Edit this setting", editor.open_input, row=3))
         value = editor.current()
@@ -126,7 +126,7 @@ async def feature_inputs(wizard, interaction, repository, field):
                          for record in latest_guides(await guide_repository(interaction).versions())) or None
     if field and field.startswith("application:"):
         from utils.community.application_commands import repo
-        from utils.community.application_settings import FORM_SETTINGS, choose_setting_form
+        from utils.community.application_settings import FORM_SETTINGS, choose_setting_form, setting_value
 
         key = field.split(":", 1)[1]
         async def edit(clicked):
@@ -134,8 +134,9 @@ async def feature_inputs(wizard, interaction, repository, field):
         wizard.add_item(PanelButton("Edit setting", edit, row=3))
         current = {}
         for row in await repo(interaction).forms(published=False):
-            current.setdefault(row["form_key"], json.loads(row["definition"]).get(key))
-        return "\n".join(f"{name}: {value}" for name, value in current.items()) or None
+            form = json.loads(row["definition"])
+            current.setdefault(row["form_key"], (form["name"], setting_value(interaction.guild, key, form.get(key))))
+        return "\n".join(f"{name} · {value}" for name, value in current.values()) or None
     if field == "community_tools":
         async def open_tools(clicked):
             await open_community_tools(clicked, wizard.module)

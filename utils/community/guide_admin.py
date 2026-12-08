@@ -28,6 +28,7 @@ class GuideInput(discord.ui.Modal):
     def __init__(self, parent, title, fields, handler):
         super().__init__(title=title)
         self.parent, self.handler = parent, handler
+        self.fields = fields
         for label, default, limit, required in fields:
             self.add_item(discord.ui.TextInput(label=label, default=default or None, max_length=limit, required=required,
                                               style=discord.TextStyle.paragraph if limit > 200 else discord.TextStyle.short))
@@ -39,7 +40,15 @@ class GuideInput(discord.ui.Modal):
         try:
             await self.handler(interaction, *(item.value.strip() for item in self.children))
         except (ValueError, discord.HTTPException) as error:
-            await interaction.edit_original_response(content=str(error)[:1000])
+            retry = ScopedAdminView(interaction)
+            async def correct(clicked):
+                if not await self.parent.interaction_check(clicked):
+                    return
+                fields = [(label, item.value, limit, required)
+                          for (label, _, limit, required), item in zip(self.fields, self.children)]
+                await clicked.response.send_modal(GuideInput(self.parent, str(self.title), fields, self.handler))
+            add_button(retry, "Correct input", correct)
+            await interaction.edit_original_response(content=str(error)[:1000], view=retry)
 
 
 def latest_guides(records, season="all"):
@@ -369,12 +378,39 @@ async def show_page_editor(interaction, record, index):
              ("Website URL", page.get("link"), 450, False)], save))
 
     async def references(clicked):
-        async def save(submitted, rules, guides, channel):
-            await update(submitted, {"rules": rules.split(), "guide_links": guides.split(), "channel_link": channel or None})
-        await clicked.response.send_modal(GuideInput(view, "Page references",
-            [("Rule IDs separated by spaces", " ".join(map(str, page.get("rules", ()))), 160, False),
-             ("Guide keys separated by spaces", " ".join(page.get("guide_links", ())), 325, False),
-             ("Discord channel ID", str(page.get("channel_link") or ""), 20, False)], save))
+        from utils.database.core_rules import CoreRules
+        menu = ScopedAdminView(clicked)
+        current_channel = clicked.guild.get_channel_or_thread(page.get("channel_link")) if page.get("channel_link") else None
+        channel = discord.ui.ChannelSelect(placeholder="Link a channel or clear the link", min_values=0, max_values=1,
+            default_values=[current_channel] if current_channel else [])
+        async def save_channel(selected):
+            await selected.response.defer()
+            await update(selected, {"channel_link": channel.values[0].id if channel.values else None})
+        channel.callback = save_channel
+        menu.add_item(channel)
+        for label, field in (("Choose rules", "rules"), ("Choose guides", "guide_links")):
+            async def pick(selected, field=field):
+                if field == "rules":
+                    rules = await CoreRules(selected.client.core_database).list(selected.guild_id)
+                    options = [(f"{rule.category} · Rule {rule.number} · {rule.text}", rule.id) for rule in rules]
+                else:
+                    options = [(guide["title"] or guide["guide_key"], guide["guide_key"])
+                               for guide in await repository(selected).active() if guide["guide_key"] != record["guide_key"]]
+                selected_ids = set(page.get(field, ()))
+                missing = selected_ids - {key for _, key in options}
+                options += [("Remove unavailable reference", key) for key in missing]
+                async def toggle(target, key):
+                    updated = selected_ids ^ {key}
+                    if len(updated) > 5:
+                        await target.response.send_message("Choose up to five references of each type.", ephemeral=True)
+                        return
+                    await target.response.defer()
+                    await update(target, {field: sorted(updated)})
+                await selected.response.edit_message(content="Choose a reference to add or remove." if options else "No references are available.",
+                    view=PagedSelection(selected, [(f'{"Linked · " if key in selected_ids else ""}{name}', key)
+                                                  for name, key in options], toggle) if options else menu)
+            add_button(menu, label, pick)
+        await clicked.response.edit_message(content="Choose the rule, guide, or Discord channel to link from this page.", view=menu)
 
     async def reorder(clicked):
         async def save(submitted, position):

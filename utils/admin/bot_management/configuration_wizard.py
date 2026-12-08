@@ -7,7 +7,7 @@ from discord import app_commands
 
 from utils.database.configuration_progress import ConfigurationProgress
 from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
-from utils.community.application_settings import FORM_SETTINGS
+from utils.community.application_settings import FORM_HELP, FORM_SETTINGS
 from utils.community.guide_admin import GUIDE_SETTINGS
 from utils.community.gallery_admin import GALLERY_SETTINGS
 from utils.community.map_admin import CATEGORY_SETTINGS
@@ -106,7 +106,7 @@ MODULES = {
     "applications": ("Applications", "applications", (
         Step("Application reviewers", "Delegate private review access.", "Permissions", "applications"),
         Step("Application forms", "Create and publish versioned form drafts.", field="community_tools"),
-        *(Step(label, "Edit this setting on the latest draft of a selected form.", field=f"application:{field}")
+        *(Step(label, FORM_HELP[field] + " Changes are saved to an unpublished draft.", field=f"application:{field}")
           for field, label in FORM_SETTINGS),
     )),
     "guides": ("Guides", "guides", (

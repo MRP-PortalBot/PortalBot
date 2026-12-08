@@ -26,6 +26,8 @@ def validate_form(value):
                 or not isinstance(label, str) or not 1 <= len(label) <= 1000 or not isinstance(kind, str) or kind not in KINDS):
             raise ValueError("Question IDs must be unique and each prompt and type must be valid.")
         question = {"id": key, "prompt": label, "type": kind, "required": raw.get("required", True) is True}
+        if kind == "info" and raw.get("section_heading") is True:
+            question["section_heading"] = True
         if kind in {"short", "long"}:
             limit = 2000 if kind == "long" else 200
             minimum, maximum = raw.get("min_length", 1), raw.get("max_length", limit)

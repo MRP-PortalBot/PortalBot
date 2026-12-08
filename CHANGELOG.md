@@ -1,5 +1,11 @@
 # Changelog
 
+## Beta configuration usability
+
+- Replaced the Applications JSON editor with a draft form builder and added native review-channel, role, and reviewer controls.
+- Added approved Realm and form selection, guide reference controls, contributor account selection, and website destination selection.
+- Replaced shared boolean inputs and profile field-order keys with explicit controls. Validation offers a correction path that retains typed text.
+
 ## Phase 6 Beta release
 
 - Added schema version 3, typed application forms, durable private application drafts, and transactional staff decisions.

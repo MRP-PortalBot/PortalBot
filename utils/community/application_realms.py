@@ -6,9 +6,10 @@ from discord import app_commands
 
 from utils.database.core_beta import rows
 from utils.database.core_configuration import (
-    BETA_GUILD, BETA_TEST_CHANNELS, MRP_OWNER_FILTER, MRP_OWNER_PARAMS, MRP_TEST_CHANNEL, MRP_TEST_GUILD, snowflake,
+    BETA_GUILD, BETA_TEST_CHANNELS, MRP_OWNER_FILTER, MRP_OWNER_PARAMS, MRP_TEST_CHANNEL, MRP_TEST_GUILD,
 )
 from utils.database.core_mrp import CoreMRP
+from utils.minecraft.admin import PagedSelection
 from .applications import Applications, document
 from .forms import KEY
 
@@ -44,13 +45,50 @@ def authorize_start(conn, channel_id, guild, form):
         raise ValueError("The Realm application connection changed.")
 
 
+async def operates_realm(interaction):
+    if not await realm_channel(interaction):
+        return False
+    listings = await interaction.client.core_database.fetch(REALMS + " AND o.channel_id=%s",
+                                                               (*MRP_OWNER_PARAMS, interaction.channel_id))
+    roles = {role.id for role in getattr(interaction.user, "roles", ())}
+    return len(listings) == 1 and (listings[0]["owner_discord_id"] == interaction.user.id or listings[0]["role_id"] in roles)
+
+
+class RealmRouteSelection(PagedSelection):
+    async def interaction_check(self, interaction):
+        if (interaction.guild_id, interaction.user.id) == (self.guild_id, self.actor) and await operates_realm(interaction):
+            return True
+        await interaction.response.send_message("This Realm’s operator authorization is required.", ephemeral=True)
+        return False
+
+
 class RealmApplications(app_commands.Group, name="realm-applications", description="Manage Realm application routing"):
     @app_commands.command(name="route", description="Set the application route for this registered Realm channel.")
     @app_commands.choices(mode=[app_commands.Choice(name=mode.title(), value=mode)
                                 for mode in ("linked", "instructions", "closed", "disconnect")])
-    async def route(self, interaction: discord.Interaction, mode: str, message: str = "",
-                    community: str = "", form: str = ""):
+    async def route(self, interaction: discord.Interaction, mode: str, message: str = ""):
         await interaction.response.defer(ephemeral=True, thinking=True)
+        if not await operates_realm(interaction):
+            await interaction.edit_original_response(content="Use your approved MRP Realm channel.")
+            return
+        if mode == "linked":
+            communities = [(guild.name, guild.id) for identifier in BETA_TEST_CHANNELS
+                           if identifier != MRP_TEST_GUILD and (guild := interaction.client.get_guild(identifier))]
+            async def select_community(clicked, guild):
+                await clicked.response.defer()
+                forms = await Applications(clicked.client.core_database, guild).forms()
+                async def select_form(selected, form):
+                    await selected.response.defer()
+                    await self.save_route(selected, mode, message, guild, form)
+                await clicked.edit_original_response(content="Choose the published form for this Realm." if forms else "This community has no published forms.",
+                    view=RealmRouteSelection(clicked, [(json.loads(row["definition"])["name"], row["form_key"]) for row in forms],
+                                        select_form) if forms else None)
+            await interaction.edit_original_response(content="Choose the approved destination community.",
+                view=RealmRouteSelection(interaction, communities, select_community) if communities else None)
+            return
+        await self.save_route(interaction, mode, message)
+
+    async def save_route(self, interaction, mode, message, guild=None, form=None):
         if not await realm_channel(interaction):
             await interaction.edit_original_response(content="Use the approved MRP Realm channel.")
             return
@@ -59,7 +97,6 @@ class RealmApplications(app_commands.Group, name="realm-applications", descripti
         try:
             target = {"mode": mode, "message": message[:1500]}
             if mode == "linked":
-                guild = snowflake(community)
                 if guild == MRP_TEST_GUILD or guild not in BETA_TEST_CHANNELS or not KEY.fullmatch(form):
                     raise ValueError("Choose an approved destination community and valid form key.")
                 if not interaction.client.get_guild(guild):
@@ -82,18 +119,35 @@ class RealmApplications(app_commands.Group, name="realm-applications", descripti
             await interaction.edit_original_response(content=str(error))
             return
         notice = f"Destination administrator approval is required for Realm listing #{listing}." if mode == "linked" else "Realm route updated."
-        await interaction.edit_original_response(content=notice)
+        await interaction.edit_original_response(content=notice, view=None)
 
     @app_commands.command(name="authorize", description="Approve or disconnect a Realm link to this community.")
-    async def authorize(self, interaction: discord.Interaction, listing: str, form: str, disconnect: bool = False):
+    async def authorize(self, interaction: discord.Interaction, disconnect: bool = False):
         await interaction.response.defer(ephemeral=True, thinking=True)
         if (interaction.guild_id not in BETA_TEST_CHANNELS or interaction.guild_id == MRP_TEST_GUILD
                 or not interaction.permissions.administrator):
             await interaction.edit_original_response(content="Destination community administrator access is required.")
             return
         repository = Applications(interaction.client.core_database, interaction.guild_id)
+        pending = []
+        for item in await repository.db.fetch(REALMS, MRP_OWNER_PARAMS):
+            route = json.loads(item["application_route"] or "{}")
+            if route.get("guild") == interaction.guild_id:
+                pending.append((f'{item["name"]} · {"Approved" if route.get("approved") else "Pending"}',
+                                (item["id"], route["form"])))
+        async def choose(clicked, target):
+            await clicked.response.defer()
+            await self.save_authorization(clicked, target, disconnect)
+        await interaction.edit_original_response(content="Choose a Realm connection." if pending else "There are no connections to this community.",
+            view=PagedSelection(interaction, pending, choose) if pending else None)
+
+    async def save_authorization(self, interaction, target, disconnect):
+        if not interaction.permissions.administrator:
+            await interaction.edit_original_response(content="Destination community administrator access is required.")
+            return
+        repository = Applications(interaction.client.core_database, interaction.guild_id)
         try:
-            identifier = snowflake(listing)
+            identifier, form = target
             def save(conn):
                 found = rows(conn, REALMS + " AND l.id=%s FOR UPDATE", (*MRP_OWNER_PARAMS, identifier))
                 route = json.loads(found[0]["application_route"] or "{}") if found else {}
@@ -113,4 +167,4 @@ class RealmApplications(app_commands.Group, name="realm-applications", descripti
         except ValueError as error:
             await interaction.edit_original_response(content=str(error))
             return
-        await interaction.edit_original_response(content="Realm connection updated.")
+        await interaction.edit_original_response(content="Realm connection updated.", view=None)

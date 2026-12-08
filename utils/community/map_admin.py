@@ -200,11 +200,18 @@ async def edit_questions(interaction, category):
             await selected.edit_original_response(content="Question saved.", view=MapSettings(selected))
         question = original or {}
         async def editor(selected):
-            await selected.response.send_modal(GuideInput(view, "Question editor", [
-                ("Prompt", question.get("prompt"), 150, True),
-                ("Type — text, number, yes_no or choice", question.get("kind", "text"), 10, True),
-                ("Choices separated by |", "|".join(question.get("choices", [])), 620, False),
-                ("Order", str(question.get("position") or len(questions) + 1), 2, True)], save))
+            async def select_type(clicked, kind):
+                fields = [("Question prompt", question.get("prompt"), 150, True),
+                          ("Position in the questionnaire (1–99)", str(question.get("position") or len(questions) + 1), 2, True)]
+                if kind == "choice":
+                    fields.append(("Choices separated by |", "|".join(question.get("choices", [])), 620, True))
+                async def submit(target, prompt, position, choices=""):
+                    await save(target, prompt, kind, choices, position)
+                await clicked.response.send_modal(GuideInput(view, "Edit marker question", fields, submit))
+            choices = [("Text", "text"), ("Number", "number"), ("Yes or no", "yes_no"), ("Choose one answer", "choice")]
+            current = next((label for label, kind in choices if kind == question.get("kind", "text")), "Text")
+            await selected.response.edit_message(content=f"Choose the response type. Current · {current}",
+                                                 view=PagedSelection(selected, choices, select_type))
         async def flags(selected, field):
             await selected.response.defer()
             definition = {name: original[name] for name in ("kind", "required", "directory", "maximum", "choices") if name in original}

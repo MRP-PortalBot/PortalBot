@@ -68,7 +68,12 @@ class SettingModal(discord.ui.Modal):
             }.get(self.panel.section, normalize_general)
             value = normalizer(field, self.value.value)
         except ValueError as exc:
-            await interaction.response.send_message(str(exc), ephemeral=True)
+            retry = discord.ui.View(timeout=180)
+            async def edit(clicked):
+                if await self.panel.interaction_check(clicked):
+                    await clicked.response.send_modal(SettingModal(self.panel, str(self.title), self.value.value))
+            retry.add_item(PanelButton("Correct value", edit))
+            await interaction.response.send_message(str(exc), ephemeral=True, view=retry)
             return
         await self.panel.save(interaction, value)
 
@@ -141,6 +146,10 @@ class CoreGuildConfigPanel(discord.ui.View):
             self.add_item(PanelButton("Reset to default", self.reset_avatar, row=3))
         if section == "Modules" and field:
             self.add_item(PanelButton("Disable" if field in config.enabled_modules else "Enable", self.toggle, row=3))
+        if field in {"enable_weekly_audit", "inherit_branding"}:
+            async def change_boolean(clicked):
+                await self.save(clicked, not bool(self.current()))
+            self.add_item(PanelButton("Turn off" if self.current() else "Turn on", change_boolean, row=3))
         if section == "Channels" and field:
             if field == "blocked_channels":
                 self.add_item(ChannelPicker(self))
@@ -156,6 +165,8 @@ class CoreGuildConfigPanel(discord.ui.View):
                 self.add_item(CommunityFieldsPicker(self))
             elif field == "roles":
                 self.add_item(RolePicker(self))
+            elif field == "ordering":
+                self.add_item(PanelButton("Reorder displayed fields", self.order_fields, row=3))
         if config.setup_step < 6:
             self.add_item(PanelButton("Open Guild Setup", self.resume, style=discord.ButtonStyle.primary))
 
@@ -256,8 +267,8 @@ class CoreGuildConfigPanel(discord.ui.View):
         await self.redraw(interaction, self.section, field=self.field, feature="" if feature == "guild" else feature)
 
     async def select_field(self, interaction, field):
-        if field == "bot_avatar" or self.section in {"Modules", "Channels", "Roles", "Permissions"} or (
-                self.section == "Community Profiles" and field in {"visible", "roles"}):
+        if field in {"bot_avatar", "enable_weekly_audit", "inherit_branding"} or self.section in {"Modules", "Channels", "Roles", "Permissions"} or (
+                self.section == "Community Profiles" and field in {"visible", "roles", "ordering"}):
             await self.redraw(interaction, self.section, field=field)
             return
         current = await self.load_value(self.section, field, self.feature, self.prefs)
@@ -267,14 +278,38 @@ class CoreGuildConfigPanel(discord.ui.View):
         editable = panel.current()
         if field in {"color", "accent"} and editable is not None:
             editable = f"#{editable:06X}"
-        elif field == "enable_weekly_audit":
-            editable = "true" if editable else "false"
-        elif field == "inherit_branding":
-            editable = "yes" if editable else "no"
         elif field == "ordering" and editable:
             editable = ", ".join(json.loads(editable))
         await interaction.response.send_modal(SettingModal(panel, panel.fields[field], editable))
         await self.edit_message(embed=panel.embed(), view=panel)
+
+    async def order_fields(self, interaction):
+        from utils.minecraft.admin import PagedSelection
+
+        order = list(json.loads(self.current() or CARD_DEFAULTS["ordering"]))
+        async def show(clicked, initial=False):
+            async def select(selected, index):
+                view = PagedSelection(selected, [(FIELDS.get(order[index], "Field"), index)], lambda _, __: None)
+                view.clear_items()
+                view.interaction_check = self.interaction_check
+                for delta, label in ((-1, "Move earlier"), (1, "Move later")):
+                    async def move(target, delta=delta):
+                        other = index + delta
+                        order[other], order[index] = order[index], order[other]
+                        await show(target)
+                    if 0 <= index + delta < len(order):
+                        view.add_item(PanelButton(label, move))
+                async def back(target):
+                    await show(target)
+                view.add_item(PanelButton("Return to field order", back))
+                await selected.response.edit_message(content=f"Move {FIELDS.get(order[index], 'this field')}.", view=view)
+            view = PagedSelection(clicked, [(f"{index + 1}. {FIELDS.get(key, key)}", index) for index, key in enumerate(order)], select)
+            view.interaction_check = self.interaction_check
+            async def commit(target):
+                await self.save(target, json.dumps(order))
+            view.add_item(PanelButton("Save field order", commit))
+            await clicked.response.edit_message(content="Choose which card field to move, then save the order.", view=view, embed=None)
+        await show(interaction, initial=True)
 
     async def save(self, interaction, value, *, category=None, field=None):
         field = field or self.field

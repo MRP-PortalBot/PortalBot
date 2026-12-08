@@ -229,14 +229,30 @@ async def list_entries(interaction, mode):
 
 async def entry_form(interaction, parent, identifier, action, *, moderator=False, record=None):
     record = record or {}
+    if action == "attribute":
+        scope = ModeratorSelection(interaction, [], None)
+        scope.clear_items()
+        picker = discord.ui.UserSelect(min_values=0, max_values=1, placeholder="Choose the contributor or clear the account link",
+            default_values=[discord.SelectDefaultValue(id=record["author_id"], type=discord.SelectDefaultValueType.user)]
+            if record.get("author_id") else [])
+        async def choose(clicked):
+            user = picker.values[0] if picker.values else None
+            async def update(submitted, name):
+                await repository(submitted).change(submitted.user.id, identifier, "attribute", staff=True,
+                                                   value=(user.id if user else None, name))
+                await submitted.edit_original_response(content="Gallery attribution updated.", view=None)
+            await clicked.response.send_modal(GuideInput(scope, "Correct gallery attribution", [
+                ("Contributor display name", user.display_name if user else record.get("contributor"), 200, True)], update))
+        picker.callback = choose
+        scope.add_item(picker)
+        await interaction.response.edit_message(content="Choose the contributor’s account. Clear it for name-only credit.", view=scope)
+        return
     fields = {
         "edit": [("Title", record.get("title"), 100, False), ("Caption", record.get("caption"), 1000, False)],
-        "attribute": [("Discord contributor ID (optional)", str(record.get("author_id") or ""), 20, False),
-                      ("Original contributor name", record.get("contributor"), 200, True)],
         "report": [("Report reason", "", 500, True)], "request": [("Removal reason", "", 500, True)],
     }
     async def save(clicked, *values):
-        value = values if action == "edit" else (snowflake(values[0]) if values[0] else None, values[1]) if action == "attribute" else values[0]
+        value = values if action == "edit" else values[0]
         await repository(clicked).change(clicked.user.id, identifier, action, staff=moderator, value=value)
         await clicked.edit_original_response(content="Gallery entry updated.", view=None)
     await interaction.response.send_modal(GuideInput(parent, action.title(), fields[action], save))

@@ -7,7 +7,7 @@ import discord
 from utils.database.core_configuration import BETA_TEST_CHANNELS, COASTAL_BETA_GUILD, CoreConfiguration
 from utils.minecraft.admin import ConfirmOperation, PagedSelection, ScopedAdminView
 from .guide_admin import GuideInput, add_button
-from .website import FEATURES, WebsiteIntegration, decode
+from .website import FEATURES, WebsiteIntegration, decode, destination, targets
 
 WEBSITE_STEPS = {
     "selection": "Publication and intake selection",
@@ -168,16 +168,26 @@ async def platform_menu(interaction):
             scope = PlatformScope(selected)
             current = (await store.approved_features()).get(feature) or {}
             async def edit(request):
-                async def save(submitted, reference, website):
+                choices = []
+                for reference, target in targets().items():
                     try:
-                        await store.platform(submitted.user.id, feature, "authorize", reference, website.rstrip("/"))
-                    except PermissionError as error:
+                        validated = destination(reference, target.get("url"))
+                    except (ValueError, AttributeError):
+                        continue
+                    choices.append((f'{"Current · " if reference == current.get("integration_ref") else ""}{validated["url"]}', reference))
+                async def save(submitted, reference):
+                    await submitted.response.defer()
+                    try:
+                        await store.platform(submitted.user.id, feature, "authorize", reference, targets().get(reference, {}).get("url", "").rstrip("/"))
+                    except (ValueError, PermissionError) as error:
                         await submitted.edit_original_response(content=str(error))
                         return
                     await submitted.edit_original_response(content="Feature authorized in paused state.")
-                await request.response.send_modal(GuideInput(scope, "Authorize Beta website feature",
-                    [("Allowlisted destination reference", current.get("integration_ref"), 128, True),
-                     ("Approved HTTPS website URL", current.get("public_base_url"), 200, True)], save))
+                if not choices:
+                    await request.response.send_message("No approved Beta destinations are configured on the host.", ephemeral=True)
+                    return
+                await request.response.edit_message(content="Choose the approved Beta website. Authorization saves it in a paused state.",
+                                                    view=PagedSelection(request, choices, save))
             add_button(scope, "Authorize or edit destination", edit)
             for operation in ("suspend", "revoke"):
                 async def decide(request, operation=operation):

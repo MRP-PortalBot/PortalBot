@@ -38,7 +38,7 @@ ARTWORK = {
     "mosaic": Path(BACKGROUND_IMAGE_PATH).with_name("profilebackground3.png"),
 }
 CARD_OPTIONS = {
-    "inherit_branding": "Inherit guild branding (yes / no)",
+    "inherit_branding": "Inherit guild branding",
     "title": "Card title", "accent": "Accent color", "background": "Background artwork",
     "logo": "Community logo URL", "visible": "Visible fields", "ordering": "Field order",
     "roles": "Displayed roles",
