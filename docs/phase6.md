@@ -8,7 +8,7 @@ Phase 6 changes reuse the Core Beta schema and the existing guild-scoped configu
 | --- | --- |
 | Applications | Private /apply, authorized Realm routes, cross-community /applications, persistent application panels, versioned form settings, private staff review, invitation retrieval and accepted-member onboarding. Outbound delivery remains subject to the Beta activation holds below. |
 | Guides | Edit permanent and seasonal guides through Discord, preview and publish versions, browse nested sections, resume reading, and manage completion. The active season is resolved at browse time. |
-| Galleries | /gallery submit and Submit to Gallery for the contributor's own attachments. Retains originals, generates thumbnails, deduplicates by digest, and queues submissions for private staff review. /gallery view browses approved entries. |
+| Galleries | Seasonal and permanent collections, Discord upload and context submissions, persistent forum and browsing buttons, live Realm Stories intake, moderation and 30-day recovery. Gallery browsing supports search, filters, sorting and full-resolution access. |
 | Map Markers | /map submit stores private review submissions tied to the active season and default Realm. Staff may review and explicitly publish. /map view lists public dimension-scoped markers and /map mine lists the caller's private submissions. |
 | Website Integration | Displays existing platform approvals and supports a read-only content preview for approved features. Website application eligibility is scoped to Coastal Craft. |
 
@@ -24,7 +24,7 @@ The public CoastalCraft/coastalcraft.github.io repository uses static GitHub Pag
 
 - Coastal website authentication and application intake remain Phase 6.5.
 - Guide synchronization to the website remains Phase 6.5. Guide completion is available as an eligibility check for future attendance work.
-- Gallery collection management and moderation policies, Realm Stories and forum integrations, richer browsing and contributor workflows, synchronized removal and timed archive.
+- Outbound gallery website synchronization remains Phase 6.5.
 - Map questionnaire and category configuration, richer ownership and filters, nearby search, and map integration.
 - Website outbound synchronization, history, retries, and backend integration. Module setup needs additional settings coverage.
 
@@ -54,10 +54,10 @@ The public CoastalCraft/coastalcraft.github.io repository uses static GitHub Pag
 | 12. Seasonal and permanent guides | Active-season and historical browsing, planned-season drafts, copy-forward without evidence, hierarchical section and page editing, media, rules and guide references, and template import/export | Owner verification |
 | 13. Acknowledgment | Reference, whole guide, section and required-page modes, reading resume, version- and season-specific evidence, configurable completion carry-forward, and opt-in completion actions | Beta delivery hold and owner verification |
 | 14. Completion management | Staff dashboard and member, guide, season, role and status filters, deadlines, manual and scheduled reminders, audited overrides, historical evidence and CSV export. Reusable completion eligibility is available for Phase 7 attendance | Beta delivery hold and owner verification |
-| 15. Gallery organization | Existing collections and active/default collection routing | Collection management, permissions, destinations and archive controls |
-| 16. Gallery submissions | Slash and own-message submissions, multi-image validation and deduplication | Persistent forum submission and caption workflow, Realm Stories intake and destination selection |
-| 17. Gallery moderation | Review queue and explicit publish/decline | Collection policies, ownership, reports, archive and recovery |
-| 18. Gallery browsing | Search, sorting, season and collection filters and on-demand full-resolution browsing | Persistent panels, previous/next image navigation and authorized website links |
+| 15. Gallery organization | Multiple seasonal and permanent collections, active-season defaults, presentation settings, permissions, destinations and submission states | Owner verification |
+| 16. Gallery submissions | Slash command, message action, persistent forum buttons, live Realm Stories intake, multi-image previews, captions, attribution and duplicate detection | Beta activation and owner verification |
+| 17. Gallery moderation | Automatic, staff review and trusted-role policies, contributor edits and removal requests, staff reports and history, audited archive and recovery, and managed publication queues | Beta activation and website delivery in Phase 6.5 |
+| 18. Gallery browsing | Persistent panels, season and collection navigation, image stepping, search, sorting, full-resolution access and authorized website links | Owner verification |
 | 19. Marker organization | Active season and default Realm association for new markers | Historical selection, categories, icons and expanded visibility |
 | 20. Marker submission and ownership | Coordinate entry, preview and staff decisions | Configurable questionnaires, multiple owners, edits, transfers and archives |
 | 21. Marker directory | Public directory filters, coordinate display and conversion, and nearest-marker ordering | Multiple-owner filtering, permitted answer search, persistent panels and interactive map links |
@@ -102,6 +102,24 @@ interval and optional audience roles. Seasonal reminders run for the active
 season. Staff notifications use the approved Beta channel. Persistent Discord
 panel posting uses the existing explicit confirmation and approved channel.
 The guide implementation uses existing version and acknowledgment tables.
+
+### Galleries owner verification
+
+- Configure permanent and seasonal collections through Galleries Setup. Check the active-season default and verify staff can reopen a historical collection.
+- Submit an image through the slash command and the message action. Verify duplicate rejection and role-based moderation.
+- Check persistent caption buttons in an approved Beta forum and verify website queueing requires a submitter choice.
+- Verify that a new eligible Realm Stories image appears once with the correct attribution, including after a bot restart.
+- Archive and restore a test image. Verify moderation history and website queue state. The archive retains image bytes for 30 days and keeps the identity and digest after expiry.
+
+Live Stories and Discord delivery use the opt-in environment variables
+`PORTALBOT_BETA_GALLERY_STORIES_GUILDS` and `PORTALBOT_BETA_GALLERY_DISCORD_GUILDS`.
+The first live poll for a configured Realm establishes the cutoff for new screenshots.
+`PORTALBOT_BETA_GALLERY_DESTINATIONS` maps approved Beta guild IDs to explicitly
+approved channels, forums and threads. The existing Beta test channel is also
+available. The worker checks the saved publication reference after an interrupted
+Discord post to avoid duplicate delivery. Website records queue pending publish
+and removal actions for Phase 6.5. Additive fields retain schema version 3 and
+existing images, publication records and historical seasons.
 
 ### External requirements for Coastal Craft website applications
 

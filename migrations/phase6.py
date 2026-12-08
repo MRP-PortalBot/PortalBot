@@ -18,3 +18,10 @@ APPLICATION_DDL = (
     "ALTER TABLE community_applications ADD COLUMN IF NOT EXISTS workflow JSON NULL",
     "ALTER TABLE realm_listing_operators ADD COLUMN IF NOT EXISTS application_route JSON NULL",
 )
+
+GALLERY_DDL = (
+    "ALTER TABLE gallery_collections ADD COLUMN IF NOT EXISTS settings JSON NULL",
+    "ALTER TABLE gallery_entries ADD COLUMN IF NOT EXISTS workflow JSON NULL",
+    "ALTER TABLE gallery_entries ADD COLUMN IF NOT EXISTS archived_at DATETIME(6) NULL",
+    "ALTER TABLE gallery_story_imports ADD COLUMN IF NOT EXISTS live_since DATETIME(6) NULL",
+)

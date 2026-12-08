@@ -1,5 +1,4 @@
 """Beta community content edits using the Phase 4 canonical tables."""
-import asyncio
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from io import BytesIO
@@ -37,18 +36,14 @@ def audit(conn, guild, actor, module, action, key):
 
 
 class ResourceModal(discord.ui.Modal):
-    def __init__(self, interaction, kind, *, source=None):
-        super().__init__(title="Gallery submission" if kind == "gallery" else "Location marker")
+    def __init__(self, interaction, kind):
+        super().__init__(title="Location marker")
         self.guild, self.actor, self.kind = interaction.guild_id, interaction.user.id, kind
         self.name = discord.ui.TextInput(label="Name", max_length=100)
         self.description = discord.ui.TextInput(label="Description", max_length=1000, required=False,
                                                style=discord.TextStyle.paragraph)
         self.add_item(self.name)
         self.add_item(self.description)
-        self.source = source
-        if kind == "gallery" and source is None:
-            self.images = discord.ui.FileUpload(min_values=1, max_values=3)
-            self.add_item(discord.ui.Label(text="Screenshots", component=self.images))
         if kind == "map_markers":
             self.dimension = discord.ui.TextInput(label="Dimension", max_length=10, default="overworld")
             self.coordinates = discord.ui.TextInput(label="X, Y, Z", max_length=80)
@@ -63,59 +58,9 @@ class ResourceModal(discord.ui.Modal):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            if self.kind == "gallery":
-                await self.gallery_preview(interaction)
-            else:
-                await self.marker_preview(interaction)
+            await self.marker_preview(interaction)
         except (discord.HTTPException, ValueError, TimeoutError) as error:
             await interaction.edit_original_response(content=str(error)[:1000], view=None)
-
-    async def gallery_preview(self, interaction):
-        images = self.source.attachments if self.source else self.images.values
-        if not 1 <= len(images) <= 3 or any(not 0 < item.size <= 3 * 1024 * 1024 for item in images):
-            raise ValueError("Choose 1–3 still PNG, JPEG, or WebP screenshots, up to 3 MiB each.")
-        assets = []
-        for item in images:
-            async with asyncio.timeout(8):
-                original = await item.read()
-            assets.append(await asyncio.to_thread(prepare_image, original))
-        if len({asset[0] for asset in assets}) != len(assets):
-            raise ValueError("The same screenshot appears more than once.")
-        db = interaction.client.core_database
-        collections = await db.fetch("""SELECT c.id,c.title FROM gallery_collections c
-            LEFT JOIN community_seasons s ON s.guild_id=c.guild_id AND s.id=c.community_season_id
-            WHERE c.guild_id=%s AND (s.status='active' OR c.default_collection_key=1)
-            ORDER BY s.status='active' DESC,c.id LIMIT 1""", (self.guild,))
-        if not collections:
-            raise ValueError("There is no active or default gallery collection.")
-        collection = collections[0]
-        author = self.source.author if self.source else interaction.user
-        if author.id != self.actor:
-            raise ValueError("Submit only your own screenshots.")
-        async def submit(confirmed):
-            await confirmed.response.defer()
-            def save(conn):
-                lock_module(conn, self.guild, self.kind)
-                valid = rows(conn, """SELECT c.id FROM gallery_collections c
-                    LEFT JOIN community_seasons s ON s.guild_id=c.guild_id AND s.id=c.community_season_id
-                    WHERE c.guild_id=%s AND c.id=%s AND (s.status='active' OR c.default_collection_key=1)""",
-                    (self.guild, collection["id"]))
-                if not valid:
-                    raise ValueError("The gallery collection changed. Open the submission again.")
-                for digest, original, width, height, thumbnail, tw, th in assets:
-                    if rows(conn, "SELECT id FROM gallery_entries WHERE guild_id=%s AND digest=%s", (self.guild, digest)):
-                        raise ValueError("A copy of that screenshot is already recorded.")
-                    public = uuid4().hex
-                    rows(conn, """INSERT INTO gallery_entries(guild_id,collection_id,public_id,source_key,digest,contributor,
-                        author_id,title,caption,posted_on,image,thumbnail,width,height,thumbnail_width,thumbnail_height,forum_state)
-                        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,UTC_DATE(),%s,%s,%s,%s,%s,%s,'pending_review')""",
-                        (self.guild, collection["id"], public, f"beta:{public}", digest, author.display_name[:255], author.id,
-                         self.name.value, self.description.value, original, thumbnail, width, height, tw, th))
-                    audit(conn, self.guild, self.actor, self.kind, "submit", public)
-            await db.transaction(save)
-            await confirmed.edit_original_response(content="Screenshots submitted for staff review.", view=None)
-        await interaction.edit_original_response(content=f"Submit {len(assets)} images to {collection['title'] or 'the active collection'}?",
-                                                 view=MemberConfirmation(interaction, self.kind, submit))
 
     async def marker_preview(self, interaction):
         dimension = self.dimension.value.strip().lower()

@@ -10,14 +10,8 @@ from .application_settings import ApplicationPanelButton
 from .guide_delivery import reminder_loop
 from .guide_staff import guide_completion
 from .guide_views import GuidePanelButton, guide
-
-
-async def submit_message(interaction: discord.Interaction, message: discord.Message):
-    if (message.author.id != interaction.user.id or message.guild is None or message.guild.id != interaction.guild_id
-            or not await resources.enabled(interaction, "gallery")):
-        await interaction.response.send_message("Submit your own screenshots from this guild.", ephemeral=True)
-        return
-    await interaction.response.send_modal(resources.ResourceModal(interaction, "gallery", source=message))
+from .gallery_delivery import gallery_worker
+from .gallery_views import Gallery, GalleryPanel, forum_submission_button, submit_message
 
 
 def roots():
@@ -28,7 +22,7 @@ def roots():
         RealmApplications(),
         app_commands.Command(name="guide", description="Browse published community guides.", callback=guide),
         app_commands.Command(name="guide-completion", description="Review community guide completion.", callback=guide_completion),
-        resources.Gallery(),
+        Gallery(),
         resources.CommunityMap(),
         app_commands.ContextMenu(name="Submit to Gallery", callback=submit_message),
     ]
@@ -37,9 +31,11 @@ def roots():
 async def setup(bot):
     if not getattr(bot, "core_database", None):
         return
-    bot.add_dynamic_items(ApplicationPanelButton, GuidePanelButton)
+    bot.add_dynamic_items(ApplicationPanelButton, GuidePanelButton, GalleryPanel)
     bot.guide_reminders = reminder_loop(bot)
     bot.guide_reminders.start()
+    bot.gallery_publications = gallery_worker(bot)
+    bot.gallery_publications.start()
 
     async def application_member_join(member):
         await on_join(bot, member)
@@ -47,8 +43,12 @@ async def setup(bot):
     async def application_ready():
         await resume_onboarding(bot)
 
+    async def gallery_forum_message(message):
+        await forum_submission_button(bot, message)
+
     bot.add_listener(application_member_join, "on_member_join")
     bot.add_listener(application_ready, "on_ready")
+    bot.add_listener(gallery_forum_message, "on_message")
     for guild_id in BETA_TEST_CHANNELS:
         for command in roots():
             bot.tree.add_command(command, guild=discord.Object(id=guild_id))
@@ -57,3 +57,5 @@ async def setup(bot):
 async def teardown(bot):
     if reminder := getattr(bot, "guide_reminders", None):
         reminder.cancel()
+    if gallery := getattr(bot, "gallery_publications", None):
+        gallery.cancel()

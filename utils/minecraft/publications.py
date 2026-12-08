@@ -378,12 +378,19 @@ class MinecraftPublications:
                 body = await service.client(principal).club_story_feed(all_pages=history)
         baseline = datetime.fromisoformat(settings["baseline"])
         entries, _, _ = render_feed(body, limit=None if history else 100, since=since, until=until)
+        from utils.community.gallery_delivery import activated, ingest_story
+        from utils.database.core_beta import CoreDatabaseError
+
+        gallery_import = not history and activated(repo.guild_id, "STORIES")
         authors = {}
-        if settings.get("mentions") and not history:
+        originals = {}
+        if gallery_import or settings.get("mentions") and not history:
             for item in body["activityItems"]:
                 if not isinstance(item, dict):
                     continue
                 post = item.get("feedItemId")
+                if isinstance(post, str):
+                    originals[post] = item
                 event = event_reference(item)
                 owner = item.get("authorInfo") or {}
                 xuid = owner.get("id") if isinstance(owner, dict) else None
@@ -409,10 +416,16 @@ class MinecraftPublications:
             if history:
                 await repo.reserve_publication("story", "import:" + key, identifier, archive=embed.to_dict())
             elif embed.timestamp and embed.timestamp > baseline:
+                player = linked.get(authors.get(identity), {})
                 if screenshot and settings.get("gallery") and settings.get("screenshots", True):
                     await repo.reserve_publication("story", "gallery:" + key, identifier, archive=embed.to_dict())
-                player = linked.get(authors.get(identity), {})
-                mention = channel.guild.get_member(player.get("discord_id")) if player else None
+                if gallery_import and screenshot and settings.get("screenshots", True):
+                    try:
+                        await ingest_story(self.bot, repo.guild_id, identifier, identity, embed,
+                                           realm_id=connection["realm_id"], author=player, original=originals.get(identity))
+                    except (ValueError, TimeoutError, OSError, CoreDatabaseError) as error:
+                        log.warning("Gallery skipped a Realm Stories image (%s)", type(error).__name__)
+                mention = channel.guild.get_member(player.get("discord_id")) if player and settings.get("mentions") else None
                 file = artwork_file(embed)
                 try:
                     await self.deliver(repo, channel, "story", key, identifier, embed=embed, file=file, mention=mention)

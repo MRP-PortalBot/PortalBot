@@ -9,6 +9,7 @@ from utils.database.configuration_progress import ConfigurationProgress
 from utils.database.core_configuration import BETA_TEST_CHANNELS, CoreConfiguration
 from utils.community.application_settings import FORM_SETTINGS
 from utils.community.guide_admin import GUIDE_SETTINGS
+from utils.community.gallery_admin import GALLERY_SETTINGS
 from .__bm_views import CoreGuildConfigPanel, PanelButton, PanelSelect
 from .wizard_inputs import GuidedSetting, feature_inputs
 
@@ -113,7 +114,9 @@ MODULES = {
     )),
     "gallery": ("Galleries", "gallery", (
         Step("Gallery staff", "Choose staff to review submitted screenshots.", "Permissions", "gallery"),
-        Step("Moderation queue", "Review pending gallery submissions.", field="community_tools"),
+        Step("Collection management", "Create collections and publish a browsing panel.", field="community_tools"),
+        *(Step(label, "Choose a collection and edit this setting.", field=f"gallery:{field}")
+          for field, label in GALLERY_SETTINGS.items()),
     )),
     "map_markers": ("Map Markers", "map_markers", (
         Step("Marker staff", "Choose staff to review locations.", "Permissions", "map_markers"),

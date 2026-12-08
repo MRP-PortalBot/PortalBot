@@ -77,6 +77,17 @@ class GuidedSetting(CoreGuildConfigPanel):
 
 
 async def feature_inputs(wizard, interaction, repository, field):
+    if field and field.startswith("gallery:"):
+        from utils.community.gallery_admin import setup_setting
+        from utils.community.gallery_views import repository as gallery_repository
+        from utils.community.galleries import settings
+
+        key = field.split(":", 1)[1]
+        async def edit(clicked):
+            await setup_setting(clicked, key)
+        wizard.add_item(PanelButton("Edit collection setting", edit, row=3))
+        return "\n".join(f'{item["title"] or item["season_name"]} · {item.get(key, settings(item).get(key))}'
+                         for item in await gallery_repository(interaction).collections()) or None
     if field and field.startswith("guide:"):
         from utils.community.guide_admin import latest_guides, setup_setting
         from utils.community.guide_views import repository as guide_repository
@@ -210,14 +221,15 @@ async def open_community_tools(interaction, module):
     from utils.community.application_admin import ApplicationAdmin
     from utils.community.content import ContentAdmin
     from utils.community.guide_admin import GuideAdmin
+    from utils.community.gallery_admin import CollectionAdmin
     from utils.community.resources import website_integration_status
 
     await interaction.response.defer(ephemeral=True, thinking=True)
     if module == "website":
         await website_integration_status(interaction)
         return
-    view = (ApplicationAdmin(interaction) if module == "applications" else GuideAdmin(interaction)
-            if module == "guides" else ContentAdmin(interaction, module))
+    view = {"applications": ApplicationAdmin, "guides": GuideAdmin, "gallery": CollectionAdmin}.get(module)
+    view = view(interaction) if view else ContentAdmin(interaction, module)
     await interaction.edit_original_response(content=None, embed=discord.Embed(title={
         "applications": "Applications", "guides": "Guides", "gallery": "Galleries", "map_markers": "Map Markers",
     }[module]), view=view)
