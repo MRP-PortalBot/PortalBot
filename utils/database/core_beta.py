@@ -203,7 +203,7 @@ class CoreBetaDatabase:
             if community not in version:
                 for statement in phase6.DDL:
                     rows(connection, statement)
-            for statement in (*phase6.APPLICATION_DDL, *phase6.GALLERY_DDL, *phase6.MARKER_DDL):
+            for statement in (*phase6.APPLICATION_DDL, *phase6.GALLERY_DDL, *phase6.MARKER_DDL, *phase6.WEBSITE_DDL):
                 rows(connection, statement)
             for table, names in phase6.COLUMNS.items():
                 found = rows(connection, """SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS

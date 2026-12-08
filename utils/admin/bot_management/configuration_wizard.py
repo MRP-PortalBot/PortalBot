@@ -11,6 +11,7 @@ from utils.community.application_settings import FORM_SETTINGS
 from utils.community.guide_admin import GUIDE_SETTINGS
 from utils.community.gallery_admin import GALLERY_SETTINGS
 from utils.community.map_admin import CATEGORY_SETTINGS
+from utils.community.website_admin import WEBSITE_STEPS
 from .__bm_views import CoreGuildConfigPanel, PanelButton, PanelSelect
 from .wizard_inputs import GuidedSetting, feature_inputs
 
@@ -128,7 +129,8 @@ MODULES = {
         Step("Website map links", "Set a link for a season, Realm and dimension.", field="marker:maps"),
     )),
     "website": ("Website Integration", None, (
-        Step("Website approvals", "Review existing website approvals for this guild.", field="community_tools"),
+        Step("Website approvals", "Manage approved website features and platform permissions.", field="community_tools"),
+        *(Step(label, "Choose an authorized feature.", field=f"website:{key}") for key, label in WEBSITE_STEPS.items()),
     )),
     "mrp": ("Minecraft Realm Portal", "realm_profiles", (
         Step("Realm directory and operations", "Review MRP-only module availability and provisioning holds.", "Modules", "realm_profiles"),

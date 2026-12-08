@@ -10,7 +10,7 @@ Phase 6 changes reuse the Core Beta schema and the existing guild-scoped configu
 | Guides | Edit permanent and seasonal guides through Discord, preview and publish versions, browse nested sections, resume reading, and manage completion. The active season is resolved at browse time. |
 | Galleries | Seasonal and permanent collections, Discord upload and context submissions, persistent forum and browsing buttons, live Realm Stories intake, moderation and 30-day recovery. Gallery browsing supports search, filters, sorting and full-resolution access. |
 | Map Markers | Seasonal, Realm-scoped marker submissions with category questionnaires, ownership and visibility, staff moderation, and an interactive directory. Marker changes can queue approved website publication intents. |
-| Website Integration | Displays existing platform approvals and supports a read-only content preview for approved features. Website application eligibility is scoped to Coastal Craft. |
+| Website Integration | Platform approvals and feature activation, content selection, batch publication, previews, history and retries. Coastal Craft has a separate Discord OAuth intake service backed by the shared application workflow. |
 
 Use /configure to find the module, select Wizard, and enable it through the review screen. Existing settings, commands and records remain in place. The version 3 migration adds two form-key fields, a guild/form publication uniqueness index, and two draft progress fields to existing tables.
 
@@ -22,11 +22,8 @@ The public CoastalCraft/coastalcraft.github.io repository uses static GitHub Pag
 
 ## Open development items
 
-- Coastal website authentication and application intake remain Phase 6.5.
-- Guide synchronization to the website remains Phase 6.5. Guide completion is available as an eligibility check for future attendance work.
-- Outbound gallery website synchronization remains Phase 6.5.
-- Outbound marker synchronization to website maps remains Phase 6.5.
-- Website outbound synchronization, history, retries, and backend integration. Module setup needs additional settings coverage.
+- Beta website hosting, credentials, OAuth registration and owner acceptance remain pending.
+- Guide completion is available as an eligibility check for future attendance work.
 
 ## Owner acceptance checks
 
@@ -61,11 +58,11 @@ The public CoastalCraft/coastalcraft.github.io repository uses static GitHub Pag
 | 19. Marker organization | Season and Realm association, editable categories and icons, multiple owners, screenshots and four visibility levels | Owner verification |
 | 20. Marker submission and ownership | Guided submissions, typed questionnaires, duplicate proximity warning, owner editing, staff decisions and transfer, moderation history, archive and removal, and website publication intents | Beta activation and owner verification |
 | 21. Marker directory | Persistent panels, active season default, season, Realm, dimension, category and owner filters, permitted answer search, nearby search, coordinate conversion and authorized map links | Owner verification and outbound synchronization in Phase 6.5 |
-| 22. Website architecture | Centralized guild-scoped approvals and public-content previews | Live integration and per-feature publication policy |
-| 23. Synchronization | Downloadable preview | Outbound publishing, batching, retries, history, removals and manual sync |
-| 24. Website applications | Coastal-only authorization boundary | Shared application intake, OAuth, trusted backend and website workflow |
-| 25. Website permissions | Platform approval checks and guild-scoped preview | Full platform connection management and community publication controls |
-| 26. Configuration | Existing dashboard, progress and activation framework | Complete per-setting wizards and editable Manage Settings for all five modules |
+| 22. Website architecture | Central service with guild and feature approvals, explicit content selection and Beta destination and credential references | Owner verification |
+| 23. Synchronization | Git batch publication, incremental changes, removal and restoration, ownership manifest, previews, persisted retry and history, and manual sync | Separate Beta destination and owner verification |
+| 24. Website applications | Coastal-only Discord OAuth, shared forms and drafts, nonmember eligibility, secure submission, status and invitation API | HTTPS host, Beta OAuth registration and owner verification |
+| 25. Website permissions | Platform authorization, suspension and revocation, plus community selection, activation, history and Sync Now controls | Owner verification |
+| 26. Configuration | Editable per-setting Wizards and Manage Settings in the existing dashboard with persistent progress and activation controls | Owner verification |
 | 27. Delivery | Intermediate Beta deployment at e2e2ae3 | Focused verification of remaining work, full Phase 6 Beta deployment and owner acceptance |
 
 ### Operational activation holds
@@ -141,6 +138,78 @@ Migrated prompts remain available in the Migrated questionnaire category.
 Records with unverified season or Realm associations remain visible to marker
 staff for review. They carry no inferred association. Schema version 3 remains
 in place.
+
+### Phase 6.5 Beta infrastructure
+
+1. Create a separate Beta Git repository and pre-existing target branch with the
+   Coastal site layout. Keep the production repository and production hostname
+   separate. Keep each enabled gallery season in `site-src/seasons.json` with
+   `hasGallery` enabled. The adapter uses that site's existing gallery manifest
+   and asset locations. Preserve the Beta map's existing `custom.markers.js`
+   source for each season, Realm and dimension. Guides have a separate generated
+   index and page URLs under `guide/`.
+2. Set `PORTALBOT_BETA_WEBSITE_DESTINATIONS` to a server-side JSON object keyed
+   by an administrator-approved destination reference. Each value uses
+   `url` for the exact Beta origin, `repo` for `owner/repository`, `branch` for
+   the target branch, and `token_env` for the environment variable holding a
+   repository-scoped GitHub credential with Contents read/write access. The
+   variable name uses the `PORTALBOT_BETA_WEBSITE_TOKEN_` prefix.
+   Use `marker_paths` to map `<season ID>:<Realm connection ID>:<dimension>`
+   to the corresponding repository path ending in `custom.markers.js`.
+   Keep the token in the PortalBot host's secret store.
+3. In Website Integration, a platform administrator authorizes each feature
+   for the chosen guild and reference. A community administrator selects the
+   content and confirms feature activation. Set
+   `PORTALBOT_BETA_WEBSITE_SYNC_GUILDS` to the comma-separated guild IDs
+   explicitly approved for outbound synchronization. Verify a batch with
+   Sync Now, then verify the files served from the Beta site. Sync history
+   records the Git revision and retry state.
+4. For Coastal applications, serve the Beta frontend and `/portalbot/*` under
+   one HTTPS origin. Run PortalBot with access to the existing Beta database and
+   Discord guild. Proxy `/portalbot/*` to PortalBot's loopback listener at
+   `127.0.0.1:8786` with the path and query preserved. Set
+   `PORTALBOT_BETA_OAUTH_PORT` to change that port. If the static Beta assets
+   are built by GitHub Pages, serve them or proxy them behind the same HTTPS
+   origin, with a separate route for the API. PortalBot needs outbound HTTPS
+   access to Discord for OAuth and membership verification. Configure the
+   reverse proxy to avoid logging OAuth callback query strings and strip cookies
+   when forwarding static requests to a separate origin.
+5. Create a separate Beta Discord OAuth application. Register exactly
+   `https://<beta-host>/portalbot/oauth/callback` and use the `identify` scope.
+   Set `PORTALBOT_BETA_OAUTH_ORIGIN` to `https://<beta-host>`,
+   `PORTALBOT_BETA_OAUTH_CLIENT_ID` to the Beta Discord application ID, and
+   `PORTALBOT_BETA_OAUTH_CLIENT_SECRET` to the secret from the host's secret
+   store. Authorize and activate Applications for Coastal Craft only. Set
+   `PORTALBOT_BETA_WEBSITE_APPLICATIONS=1` after the frontend and proxy are
+   ready. The application feature uses the guild's normal Discord delivery
+   and onboarding controls.
+
+### Beta frontend contract
+
+Serve the static application interface at `/apply/`. Send users to
+`GET /portalbot/oauth/start` to sign in. Discord returns to the registered
+callback, and the backend returns the browser to `/apply/`. The browser uses
+same-origin requests and a secure HttpOnly session cookie. JSON responses are
+non-cacheable. Sessions expire after an hour or when the bot restarts, and
+drafts remain in PortalBot's database.
+
+| Method and endpoint below `/portalbot/api/` | Contract |
+| --- | --- |
+| GET `session` | Returns verified Discord identity and a CSRF token for subsequent POST requests. |
+| GET `forms` | Lists website-selected published forms with public question definitions and version IDs. |
+| POST `start` | Accepts a numeric `version`. Returns the shared draft identifier as a string. |
+| GET `draft?id=…` | Returns authorized draft answers, form, zero-based `wizard_page`, and `edit_revision`. |
+| POST `progress` | Accepts string `id`, integer `revision`, `direction` from `back`, `skip`, `answer` or `submit`, and an answer `value` where applicable. For submit, send a UUID as `request_id` and reuse it on retry. |
+| GET `applications` | Lists the signed-in user's Coastal Craft application statuses. |
+| GET `invitation?id=…` | Returns the signed-in user's valid acceptance invitation when available. |
+| POST `logout` | Accepts an empty JSON object and clears the session. |
+
+Set `Content-Type: application/json` and `X-PortalBot-CSRF` on POST requests.
+Render form content as text, retain application IDs as strings, and reload a
+draft after a stale revision error. For conditional questions, use the saved
+answers and the form's `when` rule when rendering the next visible question.
+Information requests, staff decisions and responses continue through the
+shared Discord application workflow.
 
 ### External requirements for Coastal Craft website applications
 

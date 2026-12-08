@@ -31,3 +31,8 @@ MARKER_DDL = (
     "ALTER TABLE map_markers ADD COLUMN IF NOT EXISTS screenshot MEDIUMBLOB NULL",
     "ALTER TABLE map_markers ADD COLUMN IF NOT EXISTS publication JSON NULL",
 )
+
+WEBSITE_DDL = (
+    "ALTER TABLE website_integrations ADD COLUMN IF NOT EXISTS website_settings JSON NULL",
+    "ALTER TABLE website_integrations ADD COLUMN IF NOT EXISTS sync_state JSON NULL",
+)

@@ -77,6 +77,17 @@ class GuidedSetting(CoreGuildConfigPanel):
 
 
 async def feature_inputs(wizard, interaction, repository, field):
+    if field and field.startswith("website:"):
+        from utils.community.website_admin import open_website, service
+
+        key = field.split(":", 1)[1]
+        async def edit(clicked):
+            await clicked.response.defer(ephemeral=True, thinking=True)
+            await open_website(clicked, step=key)
+        wizard.add_item(PanelButton("Open website setting", edit, row=3))
+        approvals = await service(interaction).approved_features()
+        return "\n".join(f"{name.replace('_', ' ').title()} · {'Enabled' if item['enabled'] else 'Paused'}"
+                         for name, item in approvals.items()) or None
     if field and field.startswith("marker:"):
         from utils.community.map_admin import setting_step
         from utils.community.map_markers import categories
@@ -236,11 +247,11 @@ async def open_community_tools(interaction, module):
     from utils.community.guide_admin import GuideAdmin
     from utils.community.gallery_admin import CollectionAdmin
     from utils.community.map_admin import MapSettings
-    from utils.community.resources import website_integration_status
+    from utils.community.website_admin import open_website
 
     await interaction.response.defer(ephemeral=True, thinking=True)
     if module == "website":
-        await website_integration_status(interaction)
+        await open_website(interaction)
         return
     view = {"applications": ApplicationAdmin, "guides": GuideAdmin, "gallery": CollectionAdmin, "map_markers": MapSettings}[module](interaction)
     await interaction.edit_original_response(content=None, embed=discord.Embed(title={

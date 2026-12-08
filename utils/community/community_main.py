@@ -1,4 +1,6 @@
 """Register Phase 6 commands only in the approved Core Beta guilds."""
+import logging
+
 import discord
 from discord import app_commands
 
@@ -13,6 +15,10 @@ from .guide_views import GuidePanelButton, guide
 from .gallery_delivery import gallery_worker
 from .gallery_views import Gallery, GalleryPanel, forum_submission_button, submit_message
 from .map_views import CommunityMap, MapPanel
+from .website import sync_worker
+from .website_applications import start_backend
+
+log = logging.getLogger(__name__)
 
 
 def roots():
@@ -37,6 +43,12 @@ async def setup(bot):
     bot.guide_reminders.start()
     bot.gallery_publications = gallery_worker(bot)
     bot.gallery_publications.start()
+    bot.website_sync = sync_worker(bot)
+    bot.website_sync.start()
+    try:
+        bot.website_intake = await start_backend(bot)
+    except (ValueError, OSError) as error:
+        log.warning("Coastal website intake could not start (%s)", type(error).__name__)
 
     async def application_member_join(member):
         await on_join(bot, member)
@@ -60,3 +72,7 @@ async def teardown(bot):
         reminder.cancel()
     if gallery := getattr(bot, "gallery_publications", None):
         gallery.cancel()
+    if worker := getattr(bot, "website_sync", None):
+        worker.cancel()
+    if intake := getattr(bot, "website_intake", None):
+        await intake.cleanup()

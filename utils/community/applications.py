@@ -185,15 +185,18 @@ class Applications:
             WHERE a.guild_id=%s AND a.discord_id=%s ORDER BY id DESC LIMIT 100""", (self.guild_id, member_id))
 
     async def draft(self, member_id, identifier):
-        result = await self.db.fetch("""SELECT a.id,a.answers,a.wizard_page,a.edit_revision,f.definition
+        result = await self.db.fetch("""SELECT a.id,a.answers,a.wizard_page,a.edit_revision,f.definition,f.form_key
             FROM community_applications a JOIN application_forms f ON f.guild_id=a.guild_id AND f.version=a.form_version
             WHERE a.guild_id=%s AND a.discord_id=%s AND a.id=%s AND a.status='draft' AND f.form_key IS NOT NULL""",
             (self.guild_id, member_id, identifier))
         return result[0] if result else None
 
-    async def progress(self, member_id, identifier, revision, direction, value=None, *, is_member=True, role_ids=()):
+    async def progress(self, member_id, identifier, revision, direction, value=None, *, is_member=True, role_ids=(),
+                       authorize=None, request_id=None):
         def operation(conn):
             self.lock(conn)
+            if authorize and authorize(conn):
+                return False
             result = rows(conn, """SELECT a.answers,a.wizard_page,a.edit_revision,f.definition,f.availability
                 FROM community_applications a JOIN application_forms f ON f.guild_id=a.guild_id AND f.version=a.form_version
                 WHERE a.guild_id=%s AND a.discord_id=%s AND a.id=%s AND a.status='draft' AND f.form_key IS NOT NULL FOR UPDATE""",
@@ -228,7 +231,10 @@ class Applications:
                 self.audit(conn, member_id, "submit", identifier)
                 if auto:
                     self.audit(conn, None, "auto_accept", identifier)
-                return
+                if request_id:
+                    rows(conn, """INSERT INTO website_application_requests(guild_id,request_id,application_id,received_at,state)
+                        VALUES(%s,%s,%s,UTC_TIMESTAMP(6),'accepted')""", (self.guild_id, request_id, identifier))
+                return True
             if direction in {"answer", "skip"}:
                 if index >= len(questions) or not visible(questions[index], answers):
                     raise ValueError("Open the current question again.")
@@ -251,7 +257,7 @@ class Applications:
             rows(conn, """UPDATE community_applications SET answers=%s,wizard_page=%s,
                 edit_revision=edit_revision+1 WHERE guild_id=%s AND id=%s""",
                 (document(answers), max(0, index), self.guild_id, identifier))
-        await self.db.transaction(operation)
+        return await self.db.transaction(operation)
 
     async def change_status(self, actor, identifier, before, after, *, staff=False, reason="", roles=(), administrator=False):
         transitions = {
