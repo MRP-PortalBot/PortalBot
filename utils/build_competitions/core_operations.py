@@ -102,10 +102,12 @@ class BuildSetup(ScopedAdminView):
                 await selected.response.send_message("Build staff access is required.", ephemeral=True)
                 return
             async def save(submitted, minimum):
+                if not minimum.isascii() or not minimum.isdecimal():
+                    raise ValueError("Enter a whole number of messages. Use 0 for no minimum.")
                 await self.repository.set_message_minimum(self.guild_id, self.actor, row["id"], int(minimum))
                 await submitted.edit_original_response(content="Draft eligibility saved.")
             await selected.response.send_modal(AdminForm(self, "Draft message eligibility", [
-                ("Minimum server messages", True, str(row["min_server_messages"])),
+                ("Minimum messages (0 means none)", True, str(row["min_server_messages"])),
             ], save))
 
         await interaction.edit_original_response(content="Choose a local draft.",

@@ -18,6 +18,44 @@ def document(data):
     return json.dumps(data, ensure_ascii=False, allow_nan=False)
 
 
+def advance_answers(questions, answers, index, direction, value=None):
+    original_index = index
+    if direction in {"answer", "skip"}:
+        if index >= len(questions) or not visible(questions[index], answers):
+            raise ValueError("Open the current question again.")
+        q = questions[index]
+        if direction == "answer":
+            answers[q["id"]] = answer_value(q, value)
+        elif q["required"]:
+            raise ValueError("This question is required.")
+        else:
+            answers.pop(q["id"], None)
+        for question in questions[index + 1:]:
+            if not visible(question, answers):
+                answers.pop(question["id"], None)
+    step = -1 if direction == "back" else 1
+    index = max(0, index + step)
+    while 0 <= index < len(questions) and not visible(questions[index], answers):
+        index += step
+    if index < 0:
+        index = original_index
+    return index
+
+
+def validated_answers(questions, answers, index):
+    clean = {}
+    for question in questions:
+        key = question["id"]
+        if visible(question, clean):
+            if key in answers:
+                clean[key] = answer_value(question, answers[key])
+            elif question["required"]:
+                raise ValueError("Review and complete the required questions first.")
+    if index != len(questions):
+        raise ValueError("Review and complete the required questions first.")
+    return clean
+
+
 class Applications:
     def __init__(self, database, guild_id):
         self.db, self.guild_id = database, snowflake(guild_id)
@@ -211,14 +249,7 @@ class Applications:
                 if state["availability"] == "closed":
                     raise ValueError("This form version is closed.")
                 self.eligible(conn, form, member_id, is_member, role_ids)
-                if index != len(questions) or any(q["required"] and visible(q, answers) and q["id"] not in answers
-                                                   for q in questions):
-                    raise ValueError("Review and complete the required questions first.")
-                clean = {}
-                for question in questions:
-                    key = question["id"]
-                    if key in answers and visible(question, clean):
-                        clean[key] = answer_value(question, answers[key])
+                clean = validated_answers(questions, answers, index)
                 auto = delivery_enabled(self.guild_id) and form.get("automation") == "accept_eligible"
                 status = "accepted" if auto else "submitted"
                 workflow = {"delivery_requested": delivery_enabled(self.guild_id)}
@@ -235,25 +266,7 @@ class Applications:
                     rows(conn, """INSERT INTO website_application_requests(guild_id,request_id,application_id,received_at,state)
                         VALUES(%s,%s,%s,UTC_TIMESTAMP(6),'accepted')""", (self.guild_id, request_id, identifier))
                 return True
-            if direction in {"answer", "skip"}:
-                if index >= len(questions) or not visible(questions[index], answers):
-                    raise ValueError("Open the current question again.")
-                q = questions[index]
-                if direction == "answer":
-                    answers[q["id"]] = answer_value(q, value)
-                elif q["required"]:
-                    raise ValueError("This question is required.")
-                else:
-                    answers.pop(q["id"], None)
-                for question in questions[index + 1:]:
-                    if not visible(question, answers):
-                        answers.pop(question["id"], None)
-            step = -1 if direction == "back" else 1
-            index = max(0, index + step)
-            while 0 <= index < len(questions) and not visible(questions[index], answers):
-                index += step
-            if index < 0:
-                index = state["wizard_page"]
+            index = advance_answers(questions, answers, index, direction, value)
             rows(conn, """UPDATE community_applications SET answers=%s,wizard_page=%s,activity_at=UTC_TIMESTAMP(6),
                 edit_revision=edit_revision+1 WHERE guild_id=%s AND id=%s""",
                 (document(answers), max(0, index), self.guild_id, identifier))

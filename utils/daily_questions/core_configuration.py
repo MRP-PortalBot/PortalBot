@@ -118,23 +118,30 @@ class QuestionTools(discord.ui.View):
             await self.editor(interaction)
 
     async def editor(self, interaction, question=None):
-        async def save(submitted, body, active):
-            if active not in {"yes", "no"}:
-                raise ValueError("Enter yes or no for bank availability.")
+        async def save(submitted, body):
             async def confirm(confirmed):
                 await confirmed.response.defer()
                 try:
                     await self.repository.save_question(self.guild_id, self.actor, body,
-                                                        question=question, enabled=active == "yes")
+                                                        question=question, enabled=enabled)
                 except PermissionError as error:
                     await confirmed.edit_original_response(content=str(error), view=None)
                     return
                 await confirmed.edit_original_response(content="Shared bank question saved.", view=None)
-            await submitted.edit_original_response(content="Confirm the change to the shared question bank?",
-                                                   view=QuestionBankConfirmation(submitted, confirm))
+            enabled = not question or question["enabled"]
+            view = QuestionBankConfirmation(submitted, confirm)
+            button = discord.ui.Button(label="Available" if enabled else "Paused")
+            async def toggle(clicked):
+                nonlocal enabled
+                enabled = not enabled
+                button.label = "Available" if enabled else "Paused"
+                await clicked.response.edit_message(view=view)
+            button.callback = toggle
+            view.add_item(button)
+            await submitted.edit_original_response(content="Choose whether this question can be posted, then confirm the change.",
+                                                   view=view)
         await interaction.response.send_modal(QuestionForm(self, "Shared question bank", [
             ("Question text", True, question["body"][:1000] if question else None),
-            ("Available (yes / no)", True, "yes" if not question or question["enabled"] else "no"),
         ], save))
 
     @discord.ui.button(label="Browse question bank")

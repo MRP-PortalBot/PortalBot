@@ -13,7 +13,7 @@ from utils.community.gallery_admin import GALLERY_SETTINGS
 from utils.community.map_admin import CATEGORY_SETTINGS
 from utils.community.website_admin import WEBSITE_STEPS
 from .__bm_views import CoreGuildConfigPanel, PanelButton, PanelSelect
-from .wizard_inputs import GuidedSetting, feature_inputs
+from .wizard_inputs import GuidedSetting, feature_inputs, open_community_tools
 
 
 @dataclass(frozen=True)
@@ -301,7 +301,7 @@ class Wizard(discord.ui.View):
         self.back.disabled = self.index == 0
         self.next.disabled = self.index == len(self.steps)
         self.skip.disabled = self.next.disabled or not self.steps[self.index].optional
-        if self.module != "guild" or not self.next.disabled or config.setup_step >= 6:
+        if not self.next.disabled:
             self.remove_item(self.complete)
 
     async def interaction_check(self, interaction):
@@ -319,6 +319,7 @@ class Wizard(discord.ui.View):
                 enabled = flag in config.enabled_modules
                 self.add_item(PanelButton("Review pause" if enabled else "Review activation", editor.toggle, row=3))
                 lines.append(f"\nModule switch · {'Enabled' if enabled else 'Disabled'}")
+            lines.append(f"\nComplete saves your progress and opens {self.name} Manage Settings. Unreviewed steps keep their current values.")
             return discord.Embed(title=f"{self.name} setup · Review", description="\n".join(lines))
         step = self.steps[self.index]
         embed = discord.Embed(title=f"{self.name} setup · {step.name}", description=step.detail)
@@ -358,14 +359,31 @@ class Wizard(discord.ui.View):
     async def skip(self, interaction, button):
         await self.move(interaction, self.index + 1, mark="skipped")
 
-    @discord.ui.button(label="Finish guild setup", style=discord.ButtonStyle.success, row=4)
+    async def finish_review(self, interaction, *, finish_guild=None):
+        await interaction.response.defer()
+        try:
+            await self.progress.move(self.actor, self.state, len(self.steps), mark="finish")
+            if finish_guild is not None:
+                await finish_guild.finish_setup(self.guild_id, self.actor)
+        except ValueError as error:
+            await interaction.edit_original_response(content=str(error), embed=None, view=None)
+            return
+        await open_module(interaction, self.module, notice=f"{self.name} setup completed.")
+
+    @discord.ui.button(label="Complete", style=discord.ButtonStyle.success, row=4)
     async def complete(self, interaction, button):
         from utils.minecraft.admin import ConfirmOperation
 
-        if self.module != "guild" or self.index != len(self.steps):
-            await interaction.response.send_message("Open the Guild review first.", ephemeral=True)
+        if self.index != len(self.steps):
+            await interaction.response.send_message("Open the Review page first.", ephemeral=True)
+            return
+        if self.module != "guild":
+            await self.finish_review(interaction)
             return
         repository, config = await load_guild(interaction)
+        if config.setup_step >= 6:
+            await self.finish_review(interaction)
+            return
         selected = sorted(config.enabled_modules)
         async def finish(confirmed):
             current = await self.progress.load(self.actor)
@@ -374,8 +392,7 @@ class Wizard(discord.ui.View):
             refreshed = await repository.guild(self.guild_id)
             if refreshed.enabled_modules != config.enabled_modules:
                 raise ValueError("Module availability changed. Reopen the review.")
-            await repository.finish_setup(self.guild_id, self.actor)
-            await confirmed.response.edit_message(content="Guild setup completed.", view=None)
+            await self.finish_review(confirmed, finish_guild=repository)
 
         await interaction.response.send_message(
             "Complete guild setup? Previously selected modules become available under their current permission "
@@ -409,27 +426,26 @@ async def open_wizard(interaction, module):
     await interaction.edit_original_response(embed=await view.embed(interaction, repository, config), view=view)
 
 
-async def open_module(interaction, module):
+async def open_module(interaction, module, *, notice=None):
     if not await require_admin(interaction):
         return
     if module in {"applications", "guides", "gallery", "map_markers", "website"}:
-        from .wizard_inputs import open_community_tools
-
-        await open_community_tools(interaction, module)
+        await open_community_tools(interaction, module, notice=notice)
         return
     if module == "minecraft":
         from utils.minecraft.commands import configure
 
-        await configure(interaction)
+        await configure(interaction, notice=notice)
         return
-    await interaction.response.defer(ephemeral=True, thinking=True)
+    if not interaction.response.is_done():
+        await interaction.response.defer(ephemeral=True, thinking=True)
     if module == "leveling":
         from utils.level_system.configuration import LevelingOptions
         from utils.database.core_levels import CoreLevels
 
         settings = await CoreLevels(interaction.client.core_database).earning_options(interaction.guild_id)
         await interaction.edit_original_response(
-            content=f'XP range {settings["minimum"]}–{settings["maximum"]} · {settings["cooldown_seconds"]}s cooldown. '
+            content=(f"{notice}\n" if notice else "") + f'XP range {settings["minimum"]}–{settings["maximum"]} · {settings["cooldown_seconds"]}s cooldown. '
                     "Discord role delivery requires approved roles and separate activation.",
             view=LevelingOptions(interaction, settings),
         )
@@ -477,7 +493,7 @@ async def open_module(interaction, module):
 
         label = {"build": "Competition operations", "questions": "Question operations", "mrp": "Review provisioning"}[module]
         panel.add_item(PanelButton(label, operations))
-    await interaction.edit_original_response(content=None, embed=panel.embed(), view=panel)
+    await interaction.edit_original_response(content=notice, embed=panel.embed(), view=panel)
 
 
 def configuration_command():

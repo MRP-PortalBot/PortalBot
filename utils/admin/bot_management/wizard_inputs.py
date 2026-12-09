@@ -27,17 +27,6 @@ class GuidedSetting(CoreGuildConfigPanel):
                 continue
             editor.remove_item(item)
             wizard.add_item(item)
-        if self.field == "submission_forum_id":
-            from utils.build_competitions.core_operations import approved_forum
-
-            async def save_forum(clicked):
-                forum = approved_forum(clicked.guild)
-                if forum is None:
-                    await clicked.response.send_message("A Beta forum and its Discord permissions need approval.",
-                                                        ephemeral=True)
-                    return
-                await editor.save(clicked, forum.id)
-            wizard.add_item(PanelButton("Save approved forum", save_forum, row=3))
         if self.section not in {"Channels", "Modules", "Roles", "Permissions"} and self.field not in {
             "bot_avatar", "visible", "roles", "ordering", "enable_weekly_audit", "inherit_branding",
         }:
@@ -56,6 +45,9 @@ class GuidedSetting(CoreGuildConfigPanel):
 
     async def open_input(self, interaction):
         value = self.current()
+        if self.field == "color" and self.feature == "welcome":
+            await self.choose_welcome_color(interaction)
+            return
         if self.field in {"color", "accent"} and value is not None:
             value = f"#{value:06X}"
         elif self.field == "enable_weekly_audit":
@@ -243,18 +235,19 @@ async def minecraft_input(wizard, interaction, repository, field):
     return active["name"] if active else "No active season"
 
 
-async def open_community_tools(interaction, module):
+async def open_community_tools(interaction, module, *, notice=None):
     from utils.community.application_admin import ApplicationAdmin
     from utils.community.guide_admin import GuideAdmin
     from utils.community.gallery_admin import CollectionAdmin
     from utils.community.map_admin import MapSettings
     from utils.community.website_admin import open_website
 
-    await interaction.response.defer(ephemeral=True, thinking=True)
+    if not interaction.response.is_done():
+        await interaction.response.defer(ephemeral=True, thinking=True)
     if module == "website":
-        await open_website(interaction)
+        await open_website(interaction, notice=notice)
         return
     view = {"applications": ApplicationAdmin, "guides": GuideAdmin, "gallery": CollectionAdmin, "map_markers": MapSettings}[module](interaction)
-    await interaction.edit_original_response(content=None, embed=discord.Embed(title={
+    await interaction.edit_original_response(content=notice, embed=discord.Embed(title={
         "applications": "Applications", "guides": "Guides", "gallery": "Galleries", "map_markers": "Map Markers",
     }[module]), view=view)

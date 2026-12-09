@@ -11,6 +11,9 @@ class LevelingOptions(ScopedAdminView):
         super().__init__(interaction)
         self.repository = CoreLevels(interaction.client.core_database)
         self.settings = settings
+        self.roles.default_values = [role for identifier in settings.get("excluded_roles", ())
+                                     if (role := interaction.guild.get_role(int(identifier))) is not None][:25]
+        self.announcements.label = "Pause level-up announcements" if settings["announce"] else "Enable level-up announcements"
 
     @discord.ui.button(label="XP amounts and cooldown")
     async def amounts(self, interaction, button):
@@ -21,9 +24,12 @@ class LevelingOptions(ScopedAdminView):
         ], self.save_amounts))
 
     async def save_amounts(self, interaction, lower, upper, wait):
-        lower, upper, wait = map(int, (lower, upper, wait))
+        try:
+            lower, upper, wait = map(int, (lower, upper, wait))
+        except ValueError:
+            raise ValueError("Enter whole numbers for XP and cooldown seconds.") from None
         if not 0 <= lower <= upper <= 3000000 or not 0 <= wait <= 1000000:
-            raise ValueError("Enter a valid XP range and nonnegative cooldown.")
+            raise ValueError("XP must be 0–3,000,000, with minimum at or below maximum. Cooldown must be 0–1,000,000 seconds.")
         await self.review(interaction, f"Activate {lower}–{upper} XP per eligible message with a {wait}s cooldown?",
                           minimum=lower, maximum=upper, cooldown_seconds=wait)
 

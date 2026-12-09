@@ -37,6 +37,8 @@ class ConfigurationProgress:
         elif mark == "skipped":
             skipped.add(step)
             completed.discard(step)
+        elif mark == "finish":
+            skipped.update(set(range(destination)) - completed)
         def operation(conn):
             with conn.cursor() as cursor:
                 cursor.execute("""UPDATE configuration_progress

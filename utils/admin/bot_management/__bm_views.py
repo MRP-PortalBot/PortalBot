@@ -10,6 +10,7 @@ from utils.core_features.__guild import DELEGABLE_MODULES, MODULES, guild_admini
 from utils.database.__guild_models import GuildBranding, GuildRoleGrant
 from utils.database.core_configuration import (
     BETA_TEST_CHANNELS, COMMUNITY_MODULES, DELEGATED_MODULES, EXTRA_FIELDS, LEVEL_FIELDS, MRP_MODULES, PREFERENCES, ROLE_ROUTES, ROUTES,
+    approved_build_forum_id,
 )
 from utils.database.core_profiles import CoreProfiles
 from utils.helpers.__logging_module import get_log
@@ -151,12 +152,7 @@ class CoreGuildConfigPanel(discord.ui.View):
                 await self.save(clicked, not bool(self.current()))
             self.add_item(PanelButton("Turn off" if self.current() else "Turn on", change_boolean, row=3))
         if section == "Channels" and field:
-            if field == "blocked_channels":
-                self.add_item(ChannelPicker(self))
-            elif field != "submission_forum_id":
-                self.add_item(PanelButton("Use authorized test channel", self.assign, row=3))
-            if field != "blocked_channels":
-                self.add_item(PanelButton("Clear assignment", self.clear, row=3))
+            self.add_item(ChannelPicker(self))
         if field and section in {"Roles", "Permissions"}:
             self.add_item(RolePicker(self))
         if section == "Community Profiles":
@@ -199,6 +195,10 @@ class CoreGuildConfigPanel(discord.ui.View):
                     embed.set_thumbnail(url=value)
             else:
                 display = str(value) if value is not None else "Not configured"
+            if self.section == "Channels":
+                ids = json.loads(value or "[]") if self.field == "blocked_channels" else [value] if value else []
+                display = ", ".join(channel.name if (channel := self.guild.get_channel(int(key))) else "Unavailable channel"
+                                    for key in ids) or "No channels selected"
             embed.add_field(name=self.fields[self.field], value=discord.utils.escape_mentions(display[:1000]), inline=False)
         return embed
 
@@ -276,12 +276,33 @@ class CoreGuildConfigPanel(discord.ui.View):
                                     field=field, feature=self.feature, edit_message=self.edit_message, current=current,
                                     edit_guard=self.edit_guard, scope=self.scope)
         editable = panel.current()
+        if self.section == "Branding" and field == "color" and self.feature == "welcome":
+            await panel.choose_welcome_color(interaction)
+            return
         if field in {"color", "accent"} and editable is not None:
             editable = f"#{editable:06X}"
         elif field == "ordering" and editable:
             editable = ", ".join(json.loads(editable))
         await interaction.response.send_modal(SettingModal(panel, panel.fields[field], editable))
         await self.edit_message(embed=panel.embed(), view=panel)
+
+    async def choose_welcome_color(self, interaction):
+        from utils.minecraft.admin import PagedSelection
+
+        colors = [("Inherit server color", None), ("Blue", 0x5865F2), ("Green", 0x57F287),
+                  ("Gold", 0xFEE75C), ("Red", 0xED4245), ("Custom hex color", "custom")]
+        current = self.current()
+        async def choose(clicked, value):
+            if value == "custom":
+                await clicked.response.send_modal(SettingModal(self, "Color (#RRGGBB)", f"#{current:06X}" if current is not None else ""))
+            else:
+                await self.save(clicked, value)
+        view = PagedSelection(interaction, [(f'{"Current · " if value == current else ""}{label}', value)
+                                            for label, value in colors], choose)
+        view.interaction_check = self.interaction_check
+        label = f"#{current:06X}" if current is not None else "Inherited"
+        await interaction.response.edit_message(content=f"Welcome embed color · {label}. Choose a preset or enter a custom hex color.",
+                                                 view=view)
 
     async def order_fields(self, interaction):
         from utils.minecraft.admin import PagedSelection
@@ -418,20 +439,21 @@ class CoreGuildConfigPanel(discord.ui.View):
             view=ConfirmOperation(interaction, apply), ephemeral=True,
         )
 
-    async def assign(self, interaction):
+    async def assign(self, interaction, channel_id):
         from utils.minecraft.admin import ConfirmOperation
 
-        if not valid_channel(interaction.guild, self.field, self.channel):
-            await interaction.response.send_message("The bot lacks access to the approved channel.", ephemeral=True)
+        approved = approved_build_forum_id(self.guild.id) if self.field == "submission_forum_id" else self.channel
+        if channel_id != approved or not valid_channel(interaction.guild, self.field, channel_id):
+            await interaction.response.send_message("Choose the approved Beta destination with the required bot permissions.", ephemeral=True)
             return
 
         async def apply(confirmed):
-            if not valid_channel(confirmed.guild, self.field, self.channel):
+            if not valid_channel(confirmed.guild, self.field, channel_id):
                 raise ValueError("The bot no longer has access to the approved channel.")
-            await self.save(confirmed, self.channel)
+            await self.save(confirmed, channel_id)
 
         await interaction.response.send_message(
-            f"Activate the {CHANNELS[self.field].lower()} destination in <#{self.channel}>? Any enabled job may use it.",
+            f"Set the {CHANNELS[self.field].lower()} destination to <#{channel_id}>? Enabled jobs may use it.",
             view=ConfirmOperation(interaction, apply), ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
         )
 
@@ -469,14 +491,22 @@ class CoreGuildConfigPanel(discord.ui.View):
 class ChannelPicker(discord.ui.ChannelSelect):
     def __init__(self, panel):
         self.panel = panel
+        core = isinstance(panel, CoreGuildConfigPanel)
+        multiple = panel.field == "blocked_channels"
+        current = panel.current() if core else None
+        ids = json.loads(current or "[]") if multiple else [current] if current else []
+        defaults = [channel for key in ids if (channel := panel.guild.get_channel(int(key))) is not None]
         super().__init__(
-            row=2, placeholder="Select guild channels",
+            row=2, placeholder="Choose excluded channels" if multiple else "Choose the approved destination or clear it",
             channel_types=[discord.ChannelType.forum if panel.field == "submission_forum_id"
                            else discord.ChannelType.text],
-            min_values=0, max_values=25 if panel.field == "blocked_channels" else 1,
+            min_values=0, max_values=25 if multiple else 1, default_values=defaults[:25],
         )
 
     async def callback(self, interaction):
+        if isinstance(self.panel, CoreGuildConfigPanel) and self.panel.field != "blocked_channels" and self.values:
+            await self.panel.assign(interaction, self.values[0].id)
+            return
         ids = [str(channel.id) for channel in self.values]
         value = json.dumps(sorted(ids)) if self.panel.field == "blocked_channels" else (ids[0] if ids else None)
         await self.panel.save(interaction, value)

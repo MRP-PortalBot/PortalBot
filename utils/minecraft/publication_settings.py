@@ -93,7 +93,7 @@ class PublicationSettings(ScopedAdminView):
         embed = discord.Embed(title=title, description=f"Destination <#{BETA_MINECRAFT_CHANNELS[self.guild_id]}>")
         embed.add_field(name="Desired state", value="Enabled" if settings["enabled"] else "Paused")
         if self.kind == "timeline":
-            embed.add_field(name="Daily rollover", value=f'{settings["time"]} · {settings["timezone"] or "Guild timezone"}')
+            embed.add_field(name="Daily rollover", value=f'{settings["time"]} local time · {settings["timezone"] or "Guild timezone"}')
         if self.kind in {"timeline", "leaderboard"}:
             embed.add_field(name="Minimum", value=f'{settings["minimum"]} minutes')
         if self.kind == "leaderboard":
@@ -123,10 +123,12 @@ class PublicationSettings(ScopedAdminView):
     @discord.ui.button(label="Style and minimum", row=0)
     async def appearance(self, interaction, button):
         async def save(submitted, minimum, background, accent):
+            if not minimum.isascii() or not minimum.isdecimal():
+                raise ValueError("Enter the minimum as whole minutes.")
             minutes = int(minimum)
             if not 0 <= minutes <= 525600 or any(not re.fullmatch(r"#[0-9a-fA-F]{6}", color)
                                                 for color in (background, accent)):
-                raise ValueError("Enter valid minutes and #RRGGBB colors.")
+                raise ValueError("Enter 0–525,600 minutes and six-digit colors such as #5865F2.")
             self.values.update(minimum=minutes, background=background, accent=accent)
             await submitted.edit_original_response(embed=self.embed(), view=self)
         await interaction.response.send_modal(AdminForm(self, "Style and qualification", [

@@ -27,7 +27,7 @@ async def file_response(interaction, name, data):
         await interaction.edit_original_response(attachments=[file])
 
 
-async def open_website(interaction, *, step=None):
+async def open_website(interaction, *, step=None, notice=None):
     store = service(interaction)
     records = await store.approved_features()
     platform = await CoreConfiguration(store.db).permit_tier(interaction.user.id) >= 3
@@ -56,7 +56,7 @@ async def open_website(interaction, *, step=None):
     else:
         status = "\n".join(f"{key.replace('_', ' ').title()} · {'Enabled' if row['enabled'] else 'Paused'}"
                            for key, row in records.items())
-        await interaction.edit_original_response(content=None, view=view,
+        await interaction.edit_original_response(content=notice, view=view,
             embed=discord.Embed(title="Website Integration", description=status or "No authorized features."))
 
 

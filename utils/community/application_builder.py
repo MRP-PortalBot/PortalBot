@@ -5,8 +5,9 @@ from uuid import uuid4
 import discord
 
 from utils.minecraft.admin import PagedSelection, ScopedAdminView
-from .application_commands import repo
-from .forms import answer_value
+from .application_commands import ApplicantView, repo
+from .applications import advance_answers, validated_answers
+from .forms import answer_value, validate_form
 from .guide_admin import GuideInput, add_button
 
 TYPES = {"short": "Short answer", "long": "Long answer", "single": "Single choice", "multiple": "Multiple choices",
@@ -45,7 +46,14 @@ class FormBuilder:
             add_button(view, label, add, row=2)
 
         async def preview(clicked):
-            await self.preview(clicked, 0)
+            try:
+                form = validate_form(self.data)
+            except ValueError as error:
+                await clicked.response.send_message(str(error), ephemeral=True)
+                return
+            view = ApplicantPreview(clicked, self, form, {}, 0)
+            await clicked.response.edit_message(content="Applicant preview · sample answers for this session",
+                                                embed=view.embed(), view=view, allowed_mentions=discord.AllowedMentions.none())
         add_button(view, "Preview application", preview, row=2)
 
         async def autofill(clicked):
@@ -205,3 +213,36 @@ class FormBuilder:
         add_button(view, "Preview page", preview)
         await interaction.response.edit_message(content=f"Editing page {index + 1}", embed=self.embed(page), view=view,
                                                 allowed_mentions=discord.AllowedMentions.none())
+
+
+class ApplicantPreview(ApplicantView):
+    def __init__(self, interaction, builder, form, answers, index):
+        super().__init__(interaction, {"definition": json.dumps(form), "answers": json.dumps(answers),
+                                      "wizard_page": index}, interaction.guild_id)
+        self.builder = builder
+        self.scope = ScopedAdminView(interaction)
+        self.exit.label = "Return to builder"
+        self.exit.callback = self.return_to_builder
+        self.submit.label = "Finish preview"
+
+    async def interaction_check(self, interaction):
+        return await self.scope.interaction_check(interaction)
+
+    async def return_to_builder(self, interaction):
+        await interaction.response.defer()
+        await self.builder.show(interaction)
+
+    async def change(self, interaction, direction, value=None):
+        await interaction.response.defer()
+        answers = self.answers.copy()
+        try:
+            if direction == "submit":
+                validated_answers(self.form["questions"], answers, self.index)
+                return await self.builder.show(interaction)
+            index = advance_answers(self.form["questions"], answers, self.index, direction, value)
+        except ValueError as error:
+            await interaction.followup.send(str(error), ephemeral=True)
+            return
+        preview = ApplicantPreview(interaction, self.builder, self.form, answers, index)
+        await interaction.edit_original_response(embed=preview.embed(), view=preview,
+                                                 allowed_mentions=discord.AllowedMentions.none())

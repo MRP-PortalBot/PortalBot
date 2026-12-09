@@ -26,14 +26,17 @@ def repository(interaction):
     return None
 
 
-async def configure(interaction):
+async def configure(interaction, *, notice=None):
     repo = repository(interaction)
     if repo is None or not interaction.permissions.administrator:
-        await interaction.response.send_message(
-            "Discord Administrator permission is required in the authorized Beta guild.", ephemeral=True,
-        )
+        message = "Discord Administrator permission is required in the authorized Beta guild."
+        if interaction.response.is_done():
+            await interaction.edit_original_response(content=message, embed=None, view=None)
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
         return
-    await interaction.response.defer(ephemeral=True)
+    if not interaction.response.is_done():
+        await interaction.response.defer(ephemeral=True)
     config = await CoreConfiguration(repo.database).guild(repo.guild_id)
     connections = await repo.connections()
     active = await repo.season()
@@ -44,7 +47,7 @@ async def configure(interaction):
     summary = "\n".join(f'{row["id"]} · {row["label"]} ({row["state"]})' for row in connections)
     embed.add_field(name="Realm connections", value=summary[:1000] or "No Realm connections", inline=False)
     view = MinecraftAdminView(interaction)
-    await interaction.edit_original_response(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+    await interaction.edit_original_response(content=notice, embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
 
 
 def reconcile_activity(records, presence):

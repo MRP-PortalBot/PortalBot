@@ -43,7 +43,7 @@ class AdminForm(discord.ui.Modal):
         try:
             await self.handler(interaction, *(item.value.strip() for item in self.children))
         except (ValueError, RealmsError) as error:
-            await interaction.followup.send(f"Minecraft update failed ({error}).", ephemeral=True,
+            await interaction.followup.send(str(error), ephemeral=True,
                                             allowed_mentions=discord.AllowedMentions.none())
 
 

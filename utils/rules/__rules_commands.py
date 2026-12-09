@@ -310,7 +310,14 @@ class RulesPanel(discord.ui.View):
 
     @discord.ui.button(label="Add Rule", row=2)
     async def add(self, interaction, button):
-        await interaction.response.send_modal(RuleEdit(self))
+        from utils.minecraft.admin import PagedSelection
+
+        async def choose(clicked, category):
+            await clicked.response.send_modal(RuleEdit(self, category=category))
+        categories = sorted({rule.category for rule in self.rules}, key=str.casefold)
+        view = PagedSelection(interaction, [("Create a category", None), *((category, category) for category in categories)], choose)
+        view.interaction_check = self.interaction_check
+        await interaction.response.edit_message(content="Choose a category for the new rule.", view=view)
 
     @discord.ui.button(label="Edit Rule", row=2)
     async def edit(self, interaction, button):
@@ -350,12 +357,13 @@ async def change_core_rule(interaction, rule, *, body=None, remove=False):
 
 
 class RuleEdit(discord.ui.Modal):
-    def __init__(self, panel, rule=None):
+    def __init__(self, panel, rule=None, *, category=None):
         super().__init__(title="Edit Rule" if rule else "Add Rule")
         self.panel = panel
         self.rule = rule
-        if rule is None:
-            self.category = discord.ui.TextInput(label="Category", max_length=100)
+        self.category_name = category
+        if rule is None and category is None:
+            self.category = discord.ui.TextInput(label="New category name", max_length=100)
             self.add_item(self.category)
         self.text = discord.ui.TextInput(label="Rule", max_length=4000, style=discord.TextStyle.paragraph,
                                         default=rule.text[:4000] if rule else None)
@@ -365,7 +373,7 @@ class RuleEdit(discord.ui.Modal):
         if not await self.panel.interaction_check(interaction):
             return
         if self.rule is None:
-            await self.panel.commands.add_rule(interaction, self.category.value.strip(), self.text.value)
+            await self.panel.commands.add_rule(interaction, self.category_name or self.category.value.strip(), self.text.value)
             return
         if core_database(interaction):
             await change_core_rule(interaction, self.rule, body=self.text.value)
