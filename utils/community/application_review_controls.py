@@ -54,24 +54,35 @@ async def send_voter_breakdown(interaction, record, heading, *, view=None):
         await interaction.followup.send(page, ephemeral=True, allowed_mentions=mentions)
 
 
-async def handle_vote(interaction, repository, record, action):
+async def handle_vote(interaction, repository, record, action, *, refresh_queue=None):
     if not interaction.permissions.administrator:
         await interaction.response.send_message("Administrator access is required to vote.", ephemeral=True)
         return
-    await interaction.response.defer(ephemeral=True, thinking=True)
+    await interaction.response.defer(ephemeral=True, thinking=refresh_queue is None)
     try:
         votes = await repository.review_vote(
             interaction.user.id, record["id"], action, administrator=interaction.permissions.administrator)
     except ValueError as error:
-        await interaction.edit_original_response(content=str(error))
+        await interaction.followup.send(str(error), ephemeral=True)
         return
     except CoreDatabaseError:
         log.exception("Could not record vote on application %s.", record["id"])
-        await interaction.edit_original_response(content="Could not record your vote. Please try again.")
+        await interaction.followup.send("Could not record your vote. Please try again.", ephemeral=True)
         return
-    await interaction.edit_original_response(
-        content=f"Your vote: **{REVIEW_VOTES[action]}**. You can change it while review is open.\n{vote_tally(votes)}")
-    await refresh_post(interaction.message, repository, record["id"])
+    if refresh_queue is None:
+        await interaction.edit_original_response(
+            content=f"Your vote: **{REVIEW_VOTES[action]}**. You can change it while review is open.\n{vote_tally(votes)}")
+        await refresh_post(interaction.message, repository, record["id"])
+    else:
+        receipt = receipt_for(record)
+        channel_id = receipt.get("thread") or json.loads(record["definition"] or "{}").get("review_channel")
+        if receipt.get("message") and channel_id:
+            try:
+                channel = interaction.guild.get_channel_or_thread(channel_id) or await interaction.guild.fetch_channel(channel_id)
+                await refresh_post(channel.get_partial_message(receipt["message"]), repository, record["id"])
+            except (discord.HTTPException, AttributeError):
+                log.warning("Could not find the review post for application %s.", record["id"])
+        await refresh_queue(interaction)
 
 
 async def refresh_post(message, repository, identifier):
@@ -139,14 +150,17 @@ class ReviewPostButton(discord.ui.DynamicItem[discord.ui.Button],
         if self.action in REVIEW_VOTES:
             await handle_vote(interaction, repository, record, self.action)
             return
-        await open_admin_panel(interaction, repository, record, destination)
+        await open_admin_panel(interaction, repository, record)
+        if len(interaction.message.components) != 1:
+            await refresh_post(interaction.message, repository, record["id"])
 
 
-async def open_admin_panel(interaction, repository, record, destination):
+async def open_admin_panel(interaction, repository, record):
     from .application_admin import invoke_review, review_allowed
     from .application_delivery import application
 
     actor = interaction.user.id
+    destination = interaction.channel_id
 
     class ReviewActionScope(discord.ui.View):
         async def interaction_check(self, clicked):
@@ -173,15 +187,23 @@ async def open_admin_panel(interaction, repository, record, destination):
         button.callback = select
         view.add_item(button)
 
-    for action, (label, field) in ACTIONS.items():
+    actions = ACTIONS.copy()
+    if record["status"] not in OPEN:
+        for action in ("accepted", "declined", "information"):
+            actions.pop(action)
+        if record["status"] == "declined":
+            actions["submitted"] = ("Reopen", ("Reopen reason", True, None))
+    for action, (label, field) in actions.items():
         if action in ADMIN_ACTIONS and not interaction.permissions.administrator:
             continue
         if action == "information" and record["status"] != "submitted":
             continue
         add_action(action, label, field)
     await send_voter_breakdown(interaction, record, "Admin Panel", view=view)
-    if interaction.message and len(interaction.message.components) != 1:
-        await refresh_post(interaction.message, repository, record["id"])
+
+
+def review_button_label(action, counts):
+    return f"{POST_ACTIONS[action]} ({counts[action]})" if action in REVIEW_VOTES else POST_ACTIONS[action]
 
 
 def review_post_view(identifier, status, votes=None):
@@ -191,7 +213,6 @@ def review_post_view(identifier, status, votes=None):
     counts = Counter((votes or {}).values())
     for action in POST_ACTIONS:
         button = ReviewPostButton(identifier, action)
-        if action in REVIEW_VOTES:
-            button.item.label = f"{POST_ACTIONS[action]} ({counts[action]})"
+        button.item.label = review_button_label(action, counts)
         view.add_item(button)
     return view

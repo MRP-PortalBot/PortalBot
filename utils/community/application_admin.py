@@ -1,5 +1,6 @@
 """Administration for the shared Beta application records."""
 import asyncio
+from collections import Counter
 from contextlib import closing
 import io
 import json
@@ -11,8 +12,10 @@ from .application_embeds import application_embeds
 from utils.database.core_configuration import CoreConfiguration
 from utils.minecraft.admin import AdminForm, ConfirmOperation, PagedSelection, ScopedAdminView
 from .application_commands import repo, available
-from .application_delivery import deliver
-from .application_review_controls import send_voter_breakdown, vote_tally
+from .application_delivery import application, deliver
+from .application_review_controls import (OPEN, POST_ACTIONS, handle_vote, open_admin_panel,
+                                          review_button_label, votes_for)
+from .applications import REVIEW_VOTES
 
 
 def reviewer(interaction):
@@ -320,61 +323,55 @@ async def review(interaction: discord.Interaction, applicant: discord.User | Non
         if not await view.interaction_check(clicked):
             return
 
-        def add_action(label, action, field=None):
-            button = discord.ui.Button(label=label)
-            async def invoke(selected):
-                await invoke_review(selected, row, action, label, field, view)
-            button.callback = invoke
-            view.add_item(button)
-
-        if row["status"] in {"submitted", "information_requested"}:
-            add_action("Accept", "accepted", ("Decision reason", False, None))
-            add_action("Decline", "declined", ("Decision reason", False, None))
-            if row["status"] == "submitted":
-                add_action("Request information", "information", ("Request", True, None))
-        elif row["status"] == "declined":
-            add_action("Reopen", "submitted", ("Reopen reason", True, None))
-        add_action("Private note", "note", ("Note", True, None))
-        add_action("Claim", "claim")
-        add_action("Release", "release")
-        voters = discord.ui.Button(label="View voters")
-
-        async def show_voters(selected):
-            from .application_delivery import application
-            current = await application(repo(selected), row["id"])
-            if not current or not await review_allowed(selected, current["definition"]):
-                await selected.response.send_message("Application reviewer access is required.", ephemeral=True)
-                return
-            await send_voter_breakdown(selected, current, "Staff votes")
-
-        voters.callback = show_voters
-        view.add_item(voters)
-        if clicked.permissions.administrator:
-            add_action("Assign reviewer", "assign")
-            add_action("Run delivery", "deliver", ("Confirm by typing DELIVER", True, None))
-        pages = application_embeds(row, clicked.guild, staff=True)
+        repository = repo(clicked)
         index = 0
-        previous = discord.ui.Button(label="Previous page", row=4, disabled=True)
-        following = discord.ui.Button(label="Next page", row=4)
+        previous = discord.ui.Button(label="Previous page", row=1, disabled=True)
+        following = discord.ui.Button(label="Next page", row=1)
+        buttons = {}
 
-        async def render(selected):
+        async def render(selected, *, after_vote=False, step=0):
+            nonlocal index
+            current = await application(repository, row["id"])
+            if current is None:
+                current = row
+            pages = application_embeds(current, selected.guild, staff=True)
+            index = max(0, min(len(pages) - 1, index + step))
             previous.disabled = index == 0
             following.disabled = index == len(pages) - 1
-            votes = json.loads(row["workflow"] or "{}").get("review_votes", {})
-            content = f'Application #{row["id"]} · Page {index + 1} of {len(pages)}'
-            if votes:
-                content += f"\nStaff votes · {vote_tally(votes)}"
-            await selected.response.edit_message(content=content,
-                                                 embed=pages[index], attachments=[], view=view,
-                                                 allowed_mentions=discord.AllowedMentions.none())
+            counts = Counter(votes_for(current).values())
+            for action, button in buttons.items():
+                button.label = review_button_label(action, counts)
+                button.disabled = action in REVIEW_VOTES and current["status"] not in OPEN
+            edit = selected.edit_original_response if after_vote else selected.response.edit_message
+            await edit(content=f'Application #{row["id"]} · Page {index + 1} of {len(pages)}',
+                       embed=pages[index], attachments=[], view=view,
+                       allowed_mentions=discord.AllowedMentions.none())
 
-        if len(pages) > 1:
-            async def move(selected, step):
-                nonlocal index
-                index = max(0, min(len(pages) - 1, index + step))
-                await render(selected)
-            previous.callback = lambda selected: move(selected, -1)
-            following.callback = lambda selected: move(selected, 1)
+        async def refresh_queue(selected):
+            await render(selected, after_vote=True)
+
+        def add_button(action, label):
+            button = discord.ui.Button(label=label, row=0)
+
+            async def select(selected):
+                current = await application(repository, row["id"]) or row
+                if not await review_allowed(selected, current["definition"]):
+                    await selected.response.send_message("Application reviewer access is required.", ephemeral=True)
+                    return
+                if action in REVIEW_VOTES:
+                    await handle_vote(selected, repository, current, action, refresh_queue=refresh_queue)
+                else:
+                    await open_admin_panel(selected, repository, current)
+
+            button.callback = select
+            buttons[action] = button
+            view.add_item(button)
+
+        for action, label in POST_ACTIONS.items():
+            add_button(action, label)
+        if len(application_embeds(row, clicked.guild, staff=True)) > 1:
+            previous.callback = lambda selected: render(selected, step=-1)
+            following.callback = lambda selected: render(selected, step=1)
             view.add_item(previous)
             view.add_item(following)
         await render(clicked)
