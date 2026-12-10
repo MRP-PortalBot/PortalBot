@@ -9,7 +9,8 @@ import discord
 from discord.ext import tasks
 
 from utils.database.core_beta import CoreDatabaseError, rows
-from utils.database.core_configuration import BETA_TEST_CHANNELS, COASTAL_BETA_GUILD
+from utils.database.core_configuration import BETA_TEST_CHANNELS, COASTAL_BETA_GUILD, CoreConfiguration
+from .application_embeds import application_embeds, channel_embeds
 from .applications import Applications, delivery_enabled
 
 log = logging.getLogger(__name__)
@@ -198,15 +199,43 @@ async def post_review(repository, record, guild, form):
             if review_channel is None or not approved_review_channel(guild_id, review_channel.id):
                 raise ValueError("The review destination is outside the Beta delivery boundary.")
             content = f"Application #{identifier}. Use /application-review to view responses and audit history."
+            embeds = []
+            if await can_post_responses(repository, review_channel, form):
+                pages = application_embeds(record, guild)
+                embeds = channel_embeds(pages)
+                content = None if len(embeds) == len(pages) else "Open /application-review to read all pages."
             if isinstance(review_channel, discord.ForumChannel):
                 thread = await review_channel.create_thread(name=f"Application {identifier}", content=content,
+                                                            embeds=embeds,
                                                             allowed_mentions=no_mentions)
                 return {"thread": thread.thread.id, "message": thread.message.id}
             if not isinstance(review_channel, discord.TextChannel):
                 raise ValueError("Invalid review destination.")
-            message = await review_channel.send(content, allowed_mentions=no_mentions)
+            message = await review_channel.send(content, embeds=embeds, allowed_mentions=no_mentions)
             return {"message": message.id}
         await effect(repository, record, "review_post", post)
+
+
+async def can_post_responses(repository, channel, form):
+    """Only show answers in channels restricted to PortalBot and eligible reviewers."""
+    guild = channel.guild
+    if channel.permissions_for(guild.default_role).view_channel:
+        return False
+    allowed = set(form.get("reviewer_roles", ()))
+    if not allowed:
+        allowed.update(await CoreConfiguration(repository.db).role_grants(repository.guild_id, "applications"))
+    for target, overwrite in channel.overwrites.items():
+        if overwrite.view_channel is not True:
+            continue
+        if isinstance(target, discord.Role) and (target.permissions.administrator or target.id in allowed):
+            continue
+        if isinstance(target, discord.Member) and (
+            target == guild.me or target.guild_permissions.administrator
+            or allowed.intersection(role.id for role in target.roles if form.get("reviewer_roles") or not role.managed)
+        ):
+            continue
+        return False
+    return True
 
 async def deliver(bot, repository, identifier, *, member=None):
     guild_id = repository.guild_id

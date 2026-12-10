@@ -6,6 +6,7 @@ import json
 from uuid import uuid4
 
 import discord
+from .application_embeds import application_embeds
 
 from utils.database.core_configuration import CoreConfiguration
 from utils.minecraft.admin import AdminForm, ConfirmOperation, PagedSelection, ScopedAdminView
@@ -227,7 +228,8 @@ async def review(interaction: discord.Interaction, applicant: discord.User | Non
     if not await available(interaction):
         await interaction.edit_original_response(content="Application reviewer access is required.")
         return
-    results = await interaction.client.core_database.fetch("""SELECT a.id,a.discord_name,a.answers,a.status,a.workflow,f.definition
+    results = await interaction.client.core_database.fetch("""SELECT a.id,a.discord_name,a.discord_nickname,a.discord_id,a.submitted_at,
+        a.answers,a.status,a.workflow,f.definition
         FROM community_applications a LEFT JOIN application_forms f ON f.guild_id=a.guild_id AND f.version=a.form_version
         WHERE a.guild_id=%s AND a.status NOT IN ('draft','discarded')
           AND (%s='' OR a.status=%s) AND (%s IS NULL OR a.discord_id=%s)
@@ -324,16 +326,28 @@ async def review(interaction: discord.Interaction, applicant: discord.User | Non
         if clicked.permissions.administrator:
             add_action("Assign reviewer", "assign")
             add_action("Run delivery", "deliver", ("Confirm by typing DELIVER", True, None))
-        workflow = json.loads(row["workflow"] or "{}")
-        if "invite" in workflow:
-            workflow["invite"].pop("url", None)
-        definition = json.loads(row["definition"] or "{}")
-        payload = json.dumps({"questions": {question["id"]: question["prompt"] for question in definition.get("questions", ())},
-                              "responses": json.loads(row["answers"] or "{}"), "review": workflow},
-                             indent=2, ensure_ascii=False)
-        with closing(discord.File(io.BytesIO(payload.encode()), "application-review.json")) as attachment:
-            await clicked.response.edit_message(content=f'Application #{row["id"]} · Confirm a staff decision.',
-                                                attachments=[attachment], view=view, allowed_mentions=discord.AllowedMentions.none())
+        pages = application_embeds(row, clicked.guild, staff=True)
+        index = 0
+        previous = discord.ui.Button(label="Previous page", row=4, disabled=True)
+        following = discord.ui.Button(label="Next page", row=4)
+
+        async def render(selected):
+            previous.disabled = index == 0
+            following.disabled = index == len(pages) - 1
+            await selected.response.edit_message(content=f'Application #{row["id"]} · Page {index + 1} of {len(pages)}',
+                                                 embed=pages[index], attachments=[], view=view,
+                                                 allowed_mentions=discord.AllowedMentions.none())
+
+        if len(pages) > 1:
+            async def move(selected, step):
+                nonlocal index
+                index = max(0, min(len(pages) - 1, index + step))
+                await render(selected)
+            previous.callback = lambda selected: move(selected, -1)
+            following.callback = lambda selected: move(selected, 1)
+            view.add_item(previous)
+            view.add_item(following)
+        await render(clicked)
 
     options = [(f'#{row["id"]} · {row["discord_name"] or "Applicant"} · {row["status"]}', row) for row in results]
     await interaction.edit_original_response(content="Select an application to review.", view=StaffSelection(interaction, options, choose))
