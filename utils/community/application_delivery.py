@@ -11,7 +11,7 @@ from discord.ext import tasks
 from utils.database.core_beta import CoreDatabaseError, rows
 from utils.database.core_configuration import BETA_TEST_CHANNELS, COASTAL_BETA_GUILD, CoreConfiguration
 from .application_embeds import application_embeds, channel_embeds
-from .applications import Applications, delivery_enabled
+from .applications import Applications, delivery_enabled, test_delivery_enabled
 
 log = logging.getLogger(__name__)
 
@@ -89,11 +89,13 @@ async def invitation_for(bot, repository, identifier, actor):
     return url if invite.guild and invite.guild.id == repository.guild_id else None
 
 
-async def onboard(bot, repository, record, form, member):
+async def onboard(bot, repository, record, form, member, *, manual=False):
     workflow = json.loads(record["workflow"] or "{}")
-    if (not delivery_enabled(repository.guild_id) or record["status"] != "accepted"
+    authorized = (delivery_enabled(repository.guild_id) and workflow.get("delivery_requested")
+                  or manual and test_delivery_enabled(repository.guild_id, record["id"]))
+    if (not authorized or record["status"] != "accepted"
             or member.id != record["discord_id"] or member.guild.id != repository.guild_id
-            or workflow.get("onboarding") != "pending" or not workflow.get("delivery_requested")
+            or workflow.get("onboarding") != "pending"
             or not await bot.core_module_enabled(repository.guild_id, "applications")):
         return
     if required := form.get("onboarding_guides"):
@@ -241,7 +243,7 @@ async def can_post_responses(repository, channel, form):
         return False
     return True
 
-async def deliver(bot, repository, identifier, *, member=None):
+async def deliver(bot, repository, identifier, *, member=None, manual=False):
     guild_id = repository.guild_id
     if not await bot.core_module_enabled(guild_id, "applications"):
         return
@@ -251,7 +253,8 @@ async def deliver(bot, repository, identifier, *, member=None):
         return
     workflow = json.loads(record["workflow"] or "{}")
     form = json.loads(record["definition"])
-    full_delivery = delivery_enabled(guild_id) and workflow.get("delivery_requested")
+    full_delivery = (delivery_enabled(guild_id) and workflow.get("delivery_requested")
+                     or manual and test_delivery_enabled(guild_id, identifier))
     if full_delivery or workflow.get("review_requested") and await review_route(repository, form):
         await post_review(repository, record, guild, form)
     if not full_delivery:
@@ -282,7 +285,7 @@ async def deliver(bot, repository, identifier, *, member=None):
             except discord.HTTPException:
                 member = None
         if member:
-            await onboard(bot, repository, record, form, member)
+            await onboard(bot, repository, record, form, member, manual=manual)
     template = form.get({"submitted": "submitted_message", "accepted": "accepted_message",
                          "declined": "declined_message", "information_requested": "information_message"}.get(status))
     if template or status == "accepted" and form.get("invite_mode", "none") != "none":

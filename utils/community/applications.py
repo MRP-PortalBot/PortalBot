@@ -17,6 +17,13 @@ def delivery_enabled(guild):
     return guild in BETA_TEST_CHANNELS and str(guild) in os.getenv("PORTALBOT_BETA_APPLICATION_DELIVERY_GUILDS", "").split(",")
 
 
+def test_delivery_enabled(guild, identifier):
+    application, _, deadline = os.getenv("PORTALBOT_BETA_MANUAL_APPLICATION_DELIVERY", "").partition(":")
+    return (guild == COASTAL_BETA_GUILD and application == str(identifier)
+            and deadline.isascii() and deadline.isdecimal() and len(deadline) <= 12
+            and datetime.now(timezone.utc).timestamp() < int(deadline))
+
+
 def document(data):
     return json.dumps(data, ensure_ascii=False, allow_nan=False)
 
@@ -381,11 +388,13 @@ class Applications:
                     raise ValueError("Private notes are limited to 50 entries of up to 1,500 characters.")
                 notes.append({"actor": actor, "text": value.strip(), "at": datetime.now(timezone.utc).isoformat()})
             elif action == "deliver":
-                if not administrator or not delivery_enabled(self.guild_id):
+                full_delivery = delivery_enabled(self.guild_id)
+                if not administrator or not (full_delivery or test_delivery_enabled(self.guild_id, identifier)):
                     raise ValueError("Application delivery is held for this Beta community.")
                 if record["status"] not in {"submitted", "accepted", "declined", "information_requested"} or not record["form_key"]:
                     raise ValueError("This application does not support delivery.")
-                workflow["delivery_requested"] = True
+                if full_delivery:
+                    workflow["delivery_requested"] = True
             else:
                 raise ValueError("Unknown review action.")
             rows(conn, "UPDATE community_applications SET workflow=%s WHERE guild_id=%s AND id=%s",

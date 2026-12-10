@@ -32,6 +32,28 @@ def vote_tally(votes):
     return " · ".join(f"{label}: {counts[key]}" for key, label in REVIEW_VOTES.items())
 
 
+def voter_breakdown(votes):
+    for key, label in REVIEW_VOTES.items():
+        voters = [f"<@{actor}>" for actor, vote in votes.items() if actor.isdecimal() and vote == key]
+        if not voters:
+            yield f"**{label} (0)**\nNo votes"
+        for offset in range(0, len(voters), 60):
+            yield f"**{label} ({len(voters)})**\n" + ", ".join(voters[offset:offset + 60])
+
+
+async def send_voter_breakdown(interaction, record, heading, *, view=None):
+    pages = [f'Application #{record["id"]} · {heading}']
+    for group in voter_breakdown(votes_for(record)):
+        if len(pages[-1]) + len(group) + 2 > 2000:
+            pages.append(group)
+        else:
+            pages[-1] += f"\n\n{group}"
+    mentions = discord.AllowedMentions.none()
+    await interaction.response.send_message(pages[0], view=view, ephemeral=True, allowed_mentions=mentions)
+    for page in pages[1:]:
+        await interaction.followup.send(page, ephemeral=True, allowed_mentions=mentions)
+
+
 async def handle_vote(interaction, repository, record, action):
     if not interaction.permissions.administrator:
         await interaction.response.send_message("Administrator access is required to vote.", ephemeral=True)
@@ -157,7 +179,7 @@ async def open_admin_panel(interaction, repository, record, destination):
         if action == "information" and record["status"] != "submitted":
             continue
         add_action(action, label, field)
-    await interaction.response.send_message(f'Application #{record["id"]} · Admin Panel', view=view, ephemeral=True)
+    await send_voter_breakdown(interaction, record, "Admin Panel", view=view)
     if interaction.message and len(interaction.message.components) != 1:
         await refresh_post(interaction.message, repository, record["id"])
 

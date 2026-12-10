@@ -12,7 +12,7 @@ from utils.database.core_configuration import CoreConfiguration
 from utils.minecraft.admin import AdminForm, ConfirmOperation, PagedSelection, ScopedAdminView
 from .application_commands import repo, available
 from .application_delivery import deliver
-from .application_review_controls import vote_tally
+from .application_review_controls import send_voter_breakdown, vote_tally
 
 
 def reviewer(interaction):
@@ -253,7 +253,7 @@ async def invoke_review(selected, row, action, label, field, view, *, channel_po
                     value = member.id
                 await repository.manage_review(actor, row["id"], action, value, **reviewer(submitted))
             if action in {"accepted", "declined", "information", "deliver"}:
-                await deliver(submitted.client, repository, row["id"])
+                await deliver(submitted.client, repository, row["id"], manual=action == "deliver")
         except (ValueError, discord.HTTPException) as error:
             await submitted.edit_original_response(content=str(error)[:1000])
             return
@@ -337,6 +337,18 @@ async def review(interaction: discord.Interaction, applicant: discord.User | Non
         add_action("Private note", "note", ("Note", True, None))
         add_action("Claim", "claim")
         add_action("Release", "release")
+        voters = discord.ui.Button(label="View voters")
+
+        async def show_voters(selected):
+            from .application_delivery import application
+            current = await application(repo(selected), row["id"])
+            if not current or not await review_allowed(selected, current["definition"]):
+                await selected.response.send_message("Application reviewer access is required.", ephemeral=True)
+                return
+            await send_voter_breakdown(selected, current, "Staff votes")
+
+        voters.callback = show_voters
+        view.add_item(voters)
         if clicked.permissions.administrator:
             add_action("Assign reviewer", "assign")
             add_action("Run delivery", "deliver", ("Confirm by typing DELIVER", True, None))
