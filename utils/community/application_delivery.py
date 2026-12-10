@@ -6,9 +6,10 @@ import time
 from uuid import uuid4
 
 import discord
+from discord.ext import tasks
 
-from utils.database.core_beta import rows
-from utils.database.core_configuration import BETA_TEST_CHANNELS
+from utils.database.core_beta import CoreDatabaseError, rows
+from utils.database.core_configuration import BETA_TEST_CHANNELS, COASTAL_BETA_GUILD
 from .applications import Applications, delivery_enabled
 
 log = logging.getLogger(__name__)
@@ -159,21 +160,39 @@ async def resume_onboarding(bot):
                 await deliver(bot, repository, after, member=member)
 
 
-async def deliver(bot, repository, identifier, *, member=None):
+async def review_route(repository, form):
+    from .applications import REVIEW_ROUTE
+    guild = repository.guild_id
+    return guild == COASTAL_BETA_GUILD and form.get("review_channel") == BETA_TEST_CHANNELS[guild] and bool(
+        await repository.db.fetch(REVIEW_ROUTE, (guild, BETA_TEST_CHANNELS[guild])))
+
+
+def review_post_worker(bot):
+    @tasks.loop(seconds=30)
+    async def run():
+        guild = COASTAL_BETA_GUILD
+        if not await bot.core_module_enabled(guild, "applications"):
+            return
+        repository = Applications(bot.core_database, guild)
+        pending = await repository.db.fetch("""SELECT id FROM community_applications
+            WHERE guild_id=%s AND status IN ('submitted','accepted')
+              AND JSON_VALUE(workflow,'$.review_requested')=1
+              AND JSON_VALUE(workflow,'$.review_post.state') IS NULL ORDER BY id LIMIT 25""", (guild,))
+        for item in pending:
+            await deliver(bot, repository, item["id"])
+
+    run.add_exception_type(CoreDatabaseError)
+    @run.before_loop
+    async def wait():
+        await bot.wait_until_ready()
+    return run
+
+
+async def post_review(repository, record, guild, form):
+    identifier, status = record["id"], record["status"]
     guild_id = repository.guild_id
-    if not delivery_enabled(guild_id) or not await bot.core_module_enabled(guild_id, "applications"):
-        return
-    guild = bot.get_guild(guild_id)
-    record = await application(repository, identifier)
-    if guild is None or record is None:
-        return
-    if not json.loads(record["workflow"] or "{}").get("delivery_requested"):
-        return
-    form = json.loads(record["definition"])
-    status = record["status"]
-    no_mentions = discord.AllowedMentions.none()
     review_channel = guild.get_channel(form.get("review_channel"))
-    approved_channel = BETA_TEST_CHANNELS[guild_id]
+    no_mentions = discord.AllowedMentions.none()
     if form.get("review_channel") and status in ("submitted", "accepted"):
         async def post():
             if review_channel is None or not approved_review_channel(guild_id, review_channel.id):
@@ -188,6 +207,26 @@ async def deliver(bot, repository, identifier, *, member=None):
             message = await review_channel.send(content, allowed_mentions=no_mentions)
             return {"message": message.id}
         await effect(repository, record, "review_post", post)
+
+async def deliver(bot, repository, identifier, *, member=None):
+    guild_id = repository.guild_id
+    if not await bot.core_module_enabled(guild_id, "applications"):
+        return
+    guild = bot.get_guild(guild_id)
+    record = await application(repository, identifier)
+    if guild is None or record is None:
+        return
+    workflow = json.loads(record["workflow"] or "{}")
+    form = json.loads(record["definition"])
+    full_delivery = delivery_enabled(guild_id) and workflow.get("delivery_requested")
+    if full_delivery or workflow.get("review_requested") and await review_route(repository, form):
+        await post_review(repository, record, guild, form)
+    if not full_delivery:
+        return
+    status = record["status"]
+    no_mentions = discord.AllowedMentions.none()
+    review_channel = guild.get_channel(form.get("review_channel"))
+    approved_channel = BETA_TEST_CHANNELS[guild_id]
     if status == "accepted":
         mode = form.get("invite_mode", "none")
         if mode != "none":

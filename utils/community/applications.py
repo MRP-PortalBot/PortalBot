@@ -4,10 +4,12 @@ import json
 import os
 
 from utils.database.core_beta import rows
-from utils.database.core_configuration import BETA_TEST_CHANNELS, SYNTHETIC_ID_START, snowflake
+from utils.database.core_configuration import BETA_TEST_CHANNELS, COASTAL_BETA_GUILD, SYNTHETIC_ID_START, snowflake
 from .forms import KEY, answer_value, ready_to_publish, validate_form, visible
 
 ACTIVE = ("draft", "submitted", "information_requested")
+REVIEW_ROUTE = """SELECT channel_id FROM guild_routes
+    WHERE guild_id=%s AND route='applications.review_posts' AND channel_id=%s"""
 
 
 def delivery_enabled(guild):
@@ -253,6 +255,8 @@ class Applications:
                 auto = delivery_enabled(self.guild_id) and form.get("automation") == "accept_eligible"
                 status = "accepted" if auto else "submitted"
                 workflow = {"delivery_requested": delivery_enabled(self.guild_id)}
+                if self.guild_id == COASTAL_BETA_GUILD and form.get("review_channel") == BETA_TEST_CHANNELS[self.guild_id]:
+                    workflow["review_requested"] = bool(rows(conn, REVIEW_ROUTE, (self.guild_id, form["review_channel"])))
                 if auto:
                     workflow["onboarding"] = "pending"
                 rows(conn, """UPDATE community_applications SET status=%s,answers=%s,submitted_at=UTC_TIMESTAMP(6),

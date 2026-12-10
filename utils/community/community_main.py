@@ -6,7 +6,7 @@ from discord import app_commands
 
 from utils.database.core_configuration import BETA_TEST_CHANNELS
 from . import application_commands, application_admin
-from .application_delivery import on_join, resume_onboarding
+from .application_delivery import on_join, resume_onboarding, review_post_worker
 from .application_maintenance import application_maintenance
 from .application_realms import RealmApplications
 from .application_settings import ApplicationPanelButton
@@ -43,6 +43,8 @@ async def setup(bot):
     log.info("Phase 6 persistent controls registered: application, guide, gallery, map.")
     bot.application_maintenance = application_maintenance(bot)
     bot.application_maintenance.start()
+    bot.application_review_posts = review_post_worker(bot)
+    bot.application_review_posts.start()
     bot.guide_reminders = reminder_loop(bot)
     bot.guide_reminders.start()
     bot.gallery_publications = gallery_worker(bot)
@@ -72,6 +74,8 @@ async def setup(bot):
 
 
 async def teardown(bot):
+    if review_posts := getattr(bot, "application_review_posts", None):
+        review_posts.cancel()
     if maintenance := getattr(bot, "application_maintenance", None):
         maintenance.cancel()
     if reminder := getattr(bot, "guide_reminders", None):
