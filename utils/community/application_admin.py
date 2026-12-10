@@ -1,5 +1,6 @@
 """Administration for the shared Beta application records."""
 import asyncio
+from contextlib import closing
 import io
 import json
 from uuid import uuid4
@@ -180,7 +181,7 @@ class ApplicationAdmin(ScopedAdminView):
                 view.add_item(close)
             export = discord.ui.Button(label="Export JSON")
             async def download(selected):
-                with discord.File(io.BytesIO(json.dumps(form, indent=2, ensure_ascii=False).encode()), "application-form.json") as file:
+                with closing(discord.File(io.BytesIO(json.dumps(form, indent=2, ensure_ascii=False).encode()), "application-form.json")) as file:
                     await selected.response.send_message(file=file, ephemeral=True)
             export.callback = download
             view.add_item(export)
@@ -330,7 +331,7 @@ async def review(interaction: discord.Interaction, applicant: discord.User | Non
         payload = json.dumps({"questions": {question["id"]: question["prompt"] for question in definition.get("questions", ())},
                               "responses": json.loads(row["answers"] or "{}"), "review": workflow},
                              indent=2, ensure_ascii=False)
-        with discord.File(io.BytesIO(payload.encode()), "application-review.json") as attachment:
+        with closing(discord.File(io.BytesIO(payload.encode()), "application-review.json")) as attachment:
             await clicked.response.edit_message(content=f'Application #{row["id"]} · Confirm a staff decision.',
                                                 attachments=[attachment], view=view, allowed_mentions=discord.AllowedMentions.none())
 

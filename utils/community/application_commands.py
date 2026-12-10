@@ -1,4 +1,5 @@
 """Discord workflow for Core community applications."""
+from contextlib import closing
 import io
 import json
 import logging
@@ -275,7 +276,7 @@ class ApplicantStatus(discord.ui.View):
             await interaction.edit_original_response(content="These responses are unavailable.")
             return
         answers = json.loads(records[0]["answers"] or "{}")
-        with discord.File(io.BytesIO(json.dumps(answers, ensure_ascii=False, indent=2).encode()), "application-responses.json") as file:
+        with closing(discord.File(io.BytesIO(json.dumps(answers, ensure_ascii=False, indent=2).encode()), "application-responses.json")) as file:
             await interaction.edit_original_response(attachments=[file])
 
     @discord.ui.button(label="Reapply")
