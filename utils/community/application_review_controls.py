@@ -1,4 +1,6 @@
 """Restart-safe review controls for recorded application channel posts."""
+import asyncio
+from collections import Counter
 import json
 import logging
 
@@ -8,6 +10,7 @@ from .applications import REVIEW_VOTES
 
 log = logging.getLogger(__name__)
 OPEN = {"submitted", "information_requested"}
+POST_LOCKS = tuple(asyncio.Lock() for _ in range(32))
 ACTIONS = {
     "accepted": ("Accept", ("Decision reason", False, None)),
     "declined": ("Decline", ("Decision reason", False, None)),
@@ -16,20 +19,20 @@ ACTIONS = {
     "claim": ("Claim", None), "release": ("Release", None),
     "assign": ("Assign reviewer", None), "deliver": ("Run delivery", ("Confirm by typing DELIVER", True, None)),
 }
-ACTIONS.update({key: (f"Vote: {label}", None) for key, label in REVIEW_VOTES.items()})
-ACTIONS["tally"] = ("View vote tally", None)
+POST_ACTIONS = {**{key: f"Vote: {label}" for key, label in REVIEW_VOTES.items()}, "panel": "Admin Panel"}
+ADMIN_ACTIONS = {"assign", "deliver"}
+
+
+def votes_for(record):
+    return json.loads(record["workflow"] or "{}").get("review_votes", {})
 
 
 def vote_tally(votes):
-    return " · ".join(f"{label}: {sum(vote == key for vote in votes.values())}"
-                      for key, label in REVIEW_VOTES.items())
+    counts = Counter(votes.values())
+    return " · ".join(f"{label}: {counts[key]}" for key, label in REVIEW_VOTES.items())
 
 
 async def handle_vote(interaction, repository, record, action):
-    if action == "tally":
-        votes = json.loads(record["workflow"] or "{}").get("review_votes", {})
-        await interaction.response.send_message(vote_tally(votes), ephemeral=True)
-        return
     if not interaction.permissions.administrator:
         await interaction.response.send_message("Administrator access is required to vote.", ephemeral=True)
         return
@@ -46,6 +49,19 @@ async def handle_vote(interaction, repository, record, action):
         return
     await interaction.edit_original_response(
         content=f"Your vote: **{REVIEW_VOTES[action]}**. You can change it while review is open.\n{vote_tally(votes)}")
+    await refresh_post(interaction.message, repository, record["id"])
+
+
+async def refresh_post(message, repository, identifier):
+    from .application_delivery import application
+
+    try:
+        async with POST_LOCKS[identifier % len(POST_LOCKS)]:
+            current = await application(repository, identifier)
+            if current:
+                await message.edit(view=review_post_view(identifier, current["status"], votes_for(current)))
+    except (discord.HTTPException, CoreDatabaseError):
+        log.exception("Could not refresh vote totals on application %s.", identifier)
 
 
 def receipt_for(record):
@@ -59,7 +75,8 @@ async def retire_post(guild, record):
         return
     try:
         channel = guild.get_channel_or_thread(channel_id) or await guild.fetch_channel(channel_id)
-        await channel.get_partial_message(receipt["message"]).edit(view=None)
+        async with POST_LOCKS[record["id"] % len(POST_LOCKS)]:
+            await channel.get_partial_message(receipt["message"]).edit(view=None)
     except (discord.HTTPException, AttributeError):
         log.warning("Could not clear buttons on the review post for application %s.", record["id"])
 
@@ -67,10 +84,7 @@ async def retire_post(guild, record):
 class ReviewPostButton(discord.ui.DynamicItem[discord.ui.Button],
                        template=r"portalbot:app-review:(?P<id>[0-9]{1,20}):(?P<action>[a-z]+)"):
     def __init__(self, identifier, action, item=None):
-        label, _ = ACTIONS[action]
-        style = {"accepted": discord.ButtonStyle.success, "declined": discord.ButtonStyle.danger}.get(
-            action, discord.ButtonStyle.secondary)
-        super().__init__(item or discord.ui.Button(label=label, style=style,
+        super().__init__(item or discord.ui.Button(label=POST_ACTIONS[action],
                                                    custom_id=f"portalbot:app-review:{identifier}:{action}"))
         self.identifier, self.action = identifier, action
 
@@ -79,7 +93,7 @@ class ReviewPostButton(discord.ui.DynamicItem[discord.ui.Button],
         return cls(int(match["id"]), match["action"], item)
 
     async def callback(self, interaction):
-        from .application_admin import invoke_review, review_allowed, repo
+        from .application_admin import review_allowed, repo
         from .application_commands import available
         from .application_delivery import application
 
@@ -100,37 +114,62 @@ class ReviewPostButton(discord.ui.DynamicItem[discord.ui.Button],
             await interaction.response.send_message("This application review is closed.", ephemeral=True)
             await retire_post(interaction.guild, record)
             return
-        if self.action in REVIEW_VOTES or self.action == "tally":
+        if self.action in REVIEW_VOTES:
             await handle_vote(interaction, repository, record, self.action)
             return
-        if self.action == "information" and record["status"] != "submitted":
-            await interaction.response.send_message("This application already has an outstanding request.", ephemeral=True)
-            return
-        if self.action in {"assign", "deliver"} and not interaction.permissions.administrator:
-            await interaction.response.send_message("Administrator access is required for this action.", ephemeral=True)
-            return
-        actor = interaction.user.id
-
-        class ReviewActionScope(discord.ui.View):
-            async def interaction_check(self, clicked):
-                if (clicked.guild_id, clicked.channel_id, clicked.user.id) == (repository.guild_id, destination, actor):
-                    current = await application(repository, record["id"])
-                    if current and current["status"] == record["status"] and await review_allowed(clicked, current["definition"]):
-                        return True
-                await clicked.response.send_message("Your review access or the application status changed. Reopen the post.", ephemeral=True)
-                return False
-
-        label, field = ACTIONS[self.action]
-        await invoke_review(interaction, record, self.action, label, field, ReviewActionScope(timeout=300), channel_post=True)
+        await open_admin_panel(interaction, repository, record, destination)
 
 
-def review_post_view(identifier, status):
+async def open_admin_panel(interaction, repository, record, destination):
+    from .application_admin import invoke_review, review_allowed
+    from .application_delivery import application
+
+    actor = interaction.user.id
+
+    class ReviewActionScope(discord.ui.View):
+        async def interaction_check(self, clicked):
+            if (clicked.guild_id, clicked.channel_id, clicked.user.id) == (repository.guild_id, destination, actor):
+                current = await application(repository, record["id"])
+                if current and current["status"] == record["status"] and await review_allowed(clicked, current["definition"]):
+                    return True
+            await clicked.response.send_message("Your review access or the application status changed. Reopen the Admin Panel.", ephemeral=True)
+            return False
+
+    view = ReviewActionScope(timeout=300)
+
+    def add_action(action, label, field):
+        style = {"accepted": discord.ButtonStyle.success, "declined": discord.ButtonStyle.danger}.get(
+            action, discord.ButtonStyle.secondary)
+        button = discord.ui.Button(label=label, style=style)
+
+        async def select(clicked):
+            if action in ADMIN_ACTIONS and not clicked.permissions.administrator:
+                await clicked.response.send_message("Administrator access is required for this action.", ephemeral=True)
+                return
+            await invoke_review(clicked, record, action, label, field, view, channel_post=True)
+
+        button.callback = select
+        view.add_item(button)
+
+    for action, (label, field) in ACTIONS.items():
+        if action in ADMIN_ACTIONS and not interaction.permissions.administrator:
+            continue
+        if action == "information" and record["status"] != "submitted":
+            continue
+        add_action(action, label, field)
+    await interaction.response.send_message(f'Application #{record["id"]} · Admin Panel', view=view, ephemeral=True)
+    if interaction.message and len(interaction.message.components) != 1:
+        await refresh_post(interaction.message, repository, record["id"])
+
+
+def review_post_view(identifier, status, votes=None):
     if status not in OPEN:
         return None
     view = discord.ui.View(timeout=None)
-    for action in ACTIONS:
+    counts = Counter((votes or {}).values())
+    for action in POST_ACTIONS:
         button = ReviewPostButton(identifier, action)
-        if action in REVIEW_VOTES or action == "tally":
-            button.row = 2
+        if action in REVIEW_VOTES:
+            button.item.label = f"{POST_ACTIONS[action]} ({counts[action]})"
         view.add_item(button)
     return view

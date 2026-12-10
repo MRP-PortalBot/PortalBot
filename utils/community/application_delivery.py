@@ -201,11 +201,11 @@ async def post_review(repository, record, guild, form):
             content = f"Application #{identifier}. Use /application-review to view responses and audit history."
             embeds = []
             if await can_post_responses(repository, review_channel, form):
-                from .application_review_controls import review_post_view
+                from .application_review_controls import review_post_view, votes_for
                 pages = application_embeds(record, guild)
                 embeds = channel_embeds(pages)
                 content = None if len(embeds) == len(pages) else "Open /application-review to read all pages."
-                view = review_post_view(identifier, status)
+                view = review_post_view(identifier, status, votes_for(record))
             else:
                 view = None
             if isinstance(review_channel, discord.ForumChannel):
