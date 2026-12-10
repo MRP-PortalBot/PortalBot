@@ -258,7 +258,7 @@ class Applications:
                 rows(conn, """UPDATE community_applications SET status=%s,answers=%s,submitted_at=UTC_TIMESTAMP(6),
                     reviewed_at=IF(%s,UTC_TIMESTAMP(6),NULL),workflow=%s,activity_at=UTC_TIMESTAMP(6),
                     edit_revision=edit_revision+1 WHERE guild_id=%s AND id=%s""",
-                    (status, auto, document(workflow), self.guild_id, identifier))
+                    (status, document(clean), auto, document(workflow), self.guild_id, identifier))
                 self.audit(conn, member_id, "submit", identifier)
                 if auto:
                     self.audit(conn, None, "auto_accept", identifier)

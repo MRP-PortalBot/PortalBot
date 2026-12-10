@@ -1,14 +1,18 @@
 """Discord workflow for Core community applications."""
 import io
 import json
+import logging
 
 import discord
 from discord import app_commands
+from utils.database.core_beta import CoreDatabaseError
 
 from utils.database.core_configuration import BETA_TEST_CHANNELS, MRP_TEST_GUILD, CoreConfiguration
 from utils.minecraft.admin import ConfirmOperation, PagedSelection
 from .applications import Applications
 from .forms import visible
+
+log = logging.getLogger(__name__)
 
 
 def repo(interaction, guild=None):
@@ -115,12 +119,21 @@ class ApplicantView(discord.ui.View):
             )
             if direction == "submit":
                 from .application_delivery import deliver
-                await deliver(interaction.client, repository, self.state["id"])
                 await interaction.edit_original_response(content="Application submitted. Check /applications for updates.", embed=None, view=None)
+                try:
+                    await deliver(interaction.client, repository, self.state["id"])
+                except (CoreDatabaseError, discord.HTTPException):
+                    log.exception("Delivery failed after application %s was submitted", self.state["id"])
             else:
                 await show_draft(interaction, self.state["id"], self.destination)
         except ValueError as error:
             await interaction.followup.send(str(error), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        except CoreDatabaseError:
+            log.exception("Could not update application %s", self.state["id"])
+            await interaction.followup.send(
+                "PortalBot couldn’t confirm the update. Check /applications for your current status and retry if it is still a draft.",
+                ephemeral=True,
+            )
 
     @discord.ui.button(label="Answer", row=1, style=discord.ButtonStyle.primary)
     async def answer(self, interaction, button):
