@@ -3,6 +3,8 @@ import json
 import logging
 
 import discord
+from utils.database.core_beta import CoreDatabaseError
+from .applications import REVIEW_VOTES
 
 log = logging.getLogger(__name__)
 OPEN = {"submitted", "information_requested"}
@@ -14,6 +16,36 @@ ACTIONS = {
     "claim": ("Claim", None), "release": ("Release", None),
     "assign": ("Assign reviewer", None), "deliver": ("Run delivery", ("Confirm by typing DELIVER", True, None)),
 }
+ACTIONS.update({key: (f"Vote: {label}", None) for key, label in REVIEW_VOTES.items()})
+ACTIONS["tally"] = ("View vote tally", None)
+
+
+def vote_tally(votes):
+    return " · ".join(f"{label}: {sum(vote == key for vote in votes.values())}"
+                      for key, label in REVIEW_VOTES.items())
+
+
+async def handle_vote(interaction, repository, record, action):
+    if action == "tally":
+        votes = json.loads(record["workflow"] or "{}").get("review_votes", {})
+        await interaction.response.send_message(vote_tally(votes), ephemeral=True)
+        return
+    if not interaction.permissions.administrator:
+        await interaction.response.send_message("Administrator access is required to vote.", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        votes = await repository.review_vote(
+            interaction.user.id, record["id"], action, administrator=interaction.permissions.administrator)
+    except ValueError as error:
+        await interaction.edit_original_response(content=str(error))
+        return
+    except CoreDatabaseError:
+        log.exception("Could not record vote on application %s.", record["id"])
+        await interaction.edit_original_response(content="Could not record your vote. Please try again.")
+        return
+    await interaction.edit_original_response(
+        content=f"Your vote: **{REVIEW_VOTES[action]}**. You can change it while review is open.\n{vote_tally(votes)}")
 
 
 def receipt_for(record):
@@ -68,6 +100,9 @@ class ReviewPostButton(discord.ui.DynamicItem[discord.ui.Button],
             await interaction.response.send_message("This application review is closed.", ephemeral=True)
             await retire_post(interaction.guild, record)
             return
+        if self.action in REVIEW_VOTES or self.action == "tally":
+            await handle_vote(interaction, repository, record, self.action)
+            return
         if self.action == "information" and record["status"] != "submitted":
             await interaction.response.send_message("This application already has an outstanding request.", ephemeral=True)
             return
@@ -94,5 +129,8 @@ def review_post_view(identifier, status):
         return None
     view = discord.ui.View(timeout=None)
     for action in ACTIONS:
-        view.add_item(ReviewPostButton(identifier, action))
+        button = ReviewPostButton(identifier, action)
+        if action in REVIEW_VOTES or action == "tally":
+            button.row = 2
+        view.add_item(button)
     return view

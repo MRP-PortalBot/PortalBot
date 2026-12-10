@@ -12,6 +12,7 @@ from utils.database.core_configuration import CoreConfiguration
 from utils.minecraft.admin import AdminForm, ConfirmOperation, PagedSelection, ScopedAdminView
 from .application_commands import repo, available
 from .application_delivery import deliver
+from .application_review_controls import vote_tally
 
 
 def reviewer(interaction):
@@ -347,7 +348,11 @@ async def review(interaction: discord.Interaction, applicant: discord.User | Non
         async def render(selected):
             previous.disabled = index == 0
             following.disabled = index == len(pages) - 1
-            await selected.response.edit_message(content=f'Application #{row["id"]} · Page {index + 1} of {len(pages)}',
+            votes = json.loads(row["workflow"] or "{}").get("review_votes", {})
+            content = f'Application #{row["id"]} · Page {index + 1} of {len(pages)}'
+            if votes:
+                content += f"\nStaff votes · {vote_tally(votes)}"
+            await selected.response.edit_message(content=content,
                                                  embed=pages[index], attachments=[], view=view,
                                                  allowed_mentions=discord.AllowedMentions.none())
 

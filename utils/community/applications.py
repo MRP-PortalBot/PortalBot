@@ -8,6 +8,7 @@ from utils.database.core_configuration import BETA_TEST_CHANNELS, COASTAL_BETA_G
 from .forms import KEY, answer_value, ready_to_publish, validate_form, visible
 
 ACTIVE = ("draft", "submitted", "information_requested")
+REVIEW_VOTES = {"approve": "Approve", "deny": "Deny", "moreinfo": "Need more information"}
 REVIEW_ROUTE = """SELECT channel_id FROM guild_routes
     WHERE guild_id=%s AND route='applications.review_posts' AND channel_id=%s"""
 
@@ -337,6 +338,27 @@ class Applications:
             AND a.status IN ('draft','submitted','information_requested')""",
             (self.guild_id, record["discord_id"], record["form_key"], record["id"])):
             raise ValueError("This applicant already has an active application for the form.")
+
+    async def review_vote(self, actor, identifier, choice, *, administrator):
+        if not administrator:
+            raise ValueError("Administrator access is required to vote.")
+        if choice not in REVIEW_VOTES:
+            raise ValueError("Unknown vote choice.")
+
+        def operation(conn):
+            record = self.staff_record(conn, identifier, (), administrator)
+            if record["status"] not in {"submitted", "information_requested"}:
+                raise ValueError("This application review is closed.")
+            workflow = json.loads(record["workflow"] or "{}")
+            votes = workflow.setdefault("review_votes", {})
+            if votes.get(str(actor)) != choice:
+                votes[str(actor)] = choice
+                rows(conn, "UPDATE community_applications SET workflow=%s WHERE guild_id=%s AND id=%s",
+                     (document(workflow), self.guild_id, identifier))
+                self.audit(conn, actor, f"vote_{choice}", identifier)
+            return votes
+
+        return await self.db.transaction(operation)
 
     async def manage_review(self, actor, identifier, action, value, *, roles, administrator):
         def operation(conn):
