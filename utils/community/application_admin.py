@@ -223,6 +223,65 @@ class ApplicationAdmin(ScopedAdminView):
         await interaction.edit_original_response(content="Choose a version to preview.", view=PagedSelection(interaction, entries, choose))
 
 
+async def invoke_review(selected, row, action, label, field, view, *, channel_post=False):
+    async def perform(submitted, value=""):
+        repository = repo(submitted)
+        actor = submitted.user.id
+        try:
+            if action == "deliver" and value != "DELIVER":
+                raise ValueError("Type DELIVER to confirm.")
+            if action in {"accepted", "declined", "submitted"}:
+                await repository.change_status(actor, row["id"], row["status"], action,
+                                               staff=True, reason=value, **reviewer(submitted))
+                if action in {"accepted", "declined"}:
+                    from .application_review_controls import retire_post
+                    await retire_post(submitted.guild, row)
+            elif action == "information":
+                await repository.information(actor, row["id"], value, staff=True, **reviewer(submitted))
+            else:
+                if action == "assign":
+                    member = await submitted.guild.fetch_member(value)
+                    allowed = json.loads(row["definition"] or "{}").get("reviewer_roles", ())
+                    if allowed and not member.guild_permissions.administrator and not (
+                            set(allowed) & {role.id for role in member.roles}):
+                        raise ValueError("That member is not eligible to review this form.")
+                    if not allowed and not member.guild_permissions.administrator and not await CoreConfiguration(
+                            submitted.client.core_database).delegated_role(submitted.guild_id, "applications",
+                            [role.id for role in member.roles if not role.managed]):
+                        raise ValueError("That member is not an application reviewer.")
+                    value = member.id
+                await repository.manage_review(actor, row["id"], action, value, **reviewer(submitted))
+            if action in {"accepted", "declined", "information", "deliver"}:
+                await deliver(submitted.client, repository, row["id"])
+        except (ValueError, discord.HTTPException) as error:
+            await submitted.edit_original_response(content=str(error)[:1000])
+            return
+        await submitted.edit_original_response(content=f'Application #{row["id"]} updated. Reopen the queue to refresh.',
+                                                view=None, attachments=[])
+
+    async def invoke(selected):
+        if action == "assign":
+            assignment = ScopedAdminView(selected)
+            picker = discord.ui.UserSelect(placeholder="Choose an eligible reviewer")
+            async def assign(confirmed):
+                if channel_post and not await view.interaction_check(confirmed):
+                    return
+                await confirmed.response.defer()
+                await perform(confirmed, picker.values[0].id)
+            picker.callback = assign
+            assignment.add_item(picker)
+            if channel_post:
+                await selected.response.send_message("Choose a community member with reviewer access.", view=assignment, ephemeral=True)
+            else:
+                await selected.response.edit_message(content="Choose a community member with reviewer access.", view=assignment)
+        elif field:
+            await selected.response.send_modal(AdminForm(view, label, [field], perform))
+        else:
+            await selected.response.defer(ephemeral=channel_post, thinking=channel_post)
+            await perform(selected)
+    await invoke(selected)
+
+
 async def review(interaction: discord.Interaction, applicant: discord.User | None = None, status: str = ""):
     await interaction.response.defer(ephemeral=True, thinking=True)
     if not await available(interaction):
@@ -262,54 +321,8 @@ async def review(interaction: discord.Interaction, applicant: discord.User | Non
 
         def add_action(label, action, field=None):
             button = discord.ui.Button(label=label)
-
-            async def perform(submitted, value=""):
-                repository = repo(submitted)
-                actor = submitted.user.id
-                try:
-                    if action == "deliver" and value != "DELIVER":
-                        raise ValueError("Type DELIVER to confirm.")
-                    if action in {"accepted", "declined", "submitted"}:
-                        await repository.change_status(actor, row["id"], row["status"], action,
-                                                       staff=True, reason=value, **reviewer(submitted))
-                    elif action == "information":
-                        await repository.information(actor, row["id"], value, staff=True, **reviewer(submitted))
-                    else:
-                        if action == "assign":
-                            member = await submitted.guild.fetch_member(value)
-                            allowed = json.loads(row["definition"] or "{}").get("reviewer_roles", ())
-                            if allowed and not member.guild_permissions.administrator and not (
-                                    set(allowed) & {role.id for role in member.roles}):
-                                raise ValueError("That member is not eligible to review this form.")
-                            if not allowed and not member.guild_permissions.administrator and not await CoreConfiguration(
-                                    submitted.client.core_database).delegated_role(submitted.guild_id, "applications",
-                                    [role.id for role in member.roles if not role.managed]):
-                                raise ValueError("That member is not an application reviewer.")
-                            value = member.id
-                        await repository.manage_review(actor, row["id"], action, value, **reviewer(submitted))
-                    if action in {"accepted", "declined", "information", "deliver"}:
-                        await deliver(submitted.client, repository, row["id"])
-                except (ValueError, discord.HTTPException) as error:
-                    await submitted.edit_original_response(content=str(error)[:1000])
-                    return
-                await submitted.edit_original_response(content=f'Application #{row["id"]} updated. Reopen the queue to refresh.',
-                                                        view=None, attachments=[])
-
             async def invoke(selected):
-                if action == "assign":
-                    assignment = ScopedAdminView(selected)
-                    picker = discord.ui.UserSelect(placeholder="Choose an eligible reviewer")
-                    async def assign(confirmed):
-                        await confirmed.response.defer()
-                        await perform(confirmed, picker.values[0].id)
-                    picker.callback = assign
-                    assignment.add_item(picker)
-                    await selected.response.edit_message(content="Choose a community member with reviewer access.", view=assignment)
-                elif field:
-                    await selected.response.send_modal(AdminForm(view, label, [field], perform))
-                else:
-                    await selected.response.defer()
-                    await perform(selected)
+                await invoke_review(selected, row, action, label, field, view)
             button.callback = invoke
             view.add_item(button)
 

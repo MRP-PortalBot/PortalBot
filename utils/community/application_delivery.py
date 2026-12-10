@@ -201,17 +201,21 @@ async def post_review(repository, record, guild, form):
             content = f"Application #{identifier}. Use /application-review to view responses and audit history."
             embeds = []
             if await can_post_responses(repository, review_channel, form):
+                from .application_review_controls import review_post_view
                 pages = application_embeds(record, guild)
                 embeds = channel_embeds(pages)
                 content = None if len(embeds) == len(pages) else "Open /application-review to read all pages."
+                view = review_post_view(identifier, status)
+            else:
+                view = None
             if isinstance(review_channel, discord.ForumChannel):
                 thread = await review_channel.create_thread(name=f"Application {identifier}", content=content,
-                                                            embeds=embeds,
+                                                            embeds=embeds, view=view,
                                                             allowed_mentions=no_mentions)
                 return {"thread": thread.thread.id, "message": thread.message.id}
             if not isinstance(review_channel, discord.TextChannel):
                 raise ValueError("Invalid review destination.")
-            message = await review_channel.send(content, embeds=embeds, allowed_mentions=no_mentions)
+            message = await review_channel.send(content, embeds=embeds, view=view, allowed_mentions=no_mentions)
             return {"message": message.id}
         await effect(repository, record, "review_post", post)
 

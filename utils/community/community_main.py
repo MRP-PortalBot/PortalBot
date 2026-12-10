@@ -10,6 +10,7 @@ from .application_delivery import on_join, resume_onboarding, review_post_worker
 from .application_maintenance import application_maintenance
 from .application_realms import RealmApplications
 from .application_settings import ApplicationPanelButton
+from .application_review_controls import ReviewPostButton
 from .guide_delivery import reminder_loop
 from .guide_staff import guide_completion
 from .guide_views import GuidePanelButton, guide
@@ -39,7 +40,7 @@ def roots():
 async def setup(bot):
     if not getattr(bot, "core_database", None):
         return
-    bot.add_dynamic_items(ApplicationPanelButton, GuidePanelButton, GalleryPanel, MapPanel)
+    bot.add_dynamic_items(ApplicationPanelButton, ReviewPostButton, GuidePanelButton, GalleryPanel, MapPanel)
     log.info("Phase 6 persistent controls registered: application, guide, gallery, map.")
     bot.application_maintenance = application_maintenance(bot)
     bot.application_maintenance.start()
